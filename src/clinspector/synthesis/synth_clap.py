@@ -14,10 +14,13 @@ import importlib.metadata
 import inspect
 import json
 import pathlib
+import shutil
+import subprocess
 import sys
 from typing import TYPE_CHECKING, Any, Union, get_args, get_origin
 
 from clinspector.introspect import get_cmd_info
+from clinspector.introspect.help_text import parse_help_text
 from clinspector.synthesis import is_help_param
 
 
@@ -498,18 +501,138 @@ def _resolve_object_spec(spec: str) -> tuple[Any, str, str, list[pathlib.Path]]:
     return obj, mod_name, attr_path, watched
 
 
+def _run_help_output(cmd: list[str]) -> str | None:
+    """Invoke `[*cmd, '--help']` and return combined help text, or None on error."""
+    try:
+        proc = subprocess.run(
+            [*cmd, "--help"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+    except Exception:  # noqa: BLE001
+        return None
+    text = proc.stdout if proc.stdout.strip() else proc.stderr
+    return text if text.strip() else None
+
+
+def _help_command_to_manifest(
+    cmd_info: CommandInfo,
+    *,
+    base_cmd: list[str],
+    sub_path: list[str],
+    depth: int,
+    max_depth: int,
+) -> dict[str, Any]:
+    params = [_param_to_manifest(p) for p in cmd_info.params if not is_help_param(p)]
+    subcommands: dict[str, Any] = {}
+    for sub_name, sub_info in cmd_info.subcommands.items():
+        if sub_name == "help":
+            continue
+        parsed_sub = sub_info
+        if depth < max_depth:
+            sub_help = _run_help_output([*base_cmd, *sub_path, sub_name])
+            if sub_help:
+                child = parse_help_text(sub_help)
+                child.name = sub_name
+                if not child.description and sub_info.description:
+                    child.description = sub_info.description
+                parsed_sub = child
+        subcommands[sub_name] = _help_command_to_manifest(
+            parsed_sub,
+            base_cmd=base_cmd,
+            sub_path=[*sub_path, sub_name],
+            depth=depth + 1,
+            max_depth=max_depth,
+        )
+    return {
+        "name": cmd_info.name,
+        "description": cmd_info.description,
+        "usage": cmd_info.usage,
+        "epilog": cmd_info.epilog,
+        "deprecated": bool(cmd_info.deprecated),
+        "hidden": bool(cmd_info.hidden),
+        "has_callback": not bool(subcommands),
+        "dispatch": _passthrough("parsed from --help"),
+        "params": params,
+        "subcommands": subcommands,
+    }
+
+
+def export_from_help(
+    executable: str | pathlib.Path,
+    *,
+    name: str | None = None,
+    version: str | None = None,
+    python: str | None = None,
+    entrypoint_module: str = "",
+    entrypoint_attr: str = "",
+    extra_watched: list[pathlib.Path] | None = None,
+    max_depth: int = 3,
+) -> dict[str, Any]:
+    """Export a passthrough `clapshim` manifest by recursively parsing `--help` output.
+
+    Useful as a fallback for opaque CLIs (e.g. `argparse` built inside `main()`, `fire`,
+    or custom scripts) that do not expose a top-level framework object.
+    """
+    exe_str = str(executable)
+    help_text = _run_help_output([exe_str])
+    if not help_text:
+        msg = f"Could not capture `--help` output from {exe_str!r}"
+        raise RuntimeError(msg)
+
+    root_info = parse_help_text(help_text)
+    cmd_name = name or root_info.name or pathlib.Path(exe_str).stem
+    root_info.name = cmd_name
+
+    watched_entries = []
+    for file_path in sorted(set(extra_watched or [])):
+        try:
+            mtime_ns = file_path.stat().st_mtime_ns
+        except OSError:
+            continue
+        watched_entries.append({"path": str(file_path), "mtime_ns": mtime_ns})
+
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "name": cmd_name,
+        "version": version,
+        "python": python or sys.executable,
+        "entrypoint": {
+            "module": entrypoint_module,
+            "attr": entrypoint_attr,
+        },
+        "watched_files": watched_entries,
+        "command": _help_command_to_manifest(
+            root_info,
+            base_cmd=[exe_str],
+            sub_path=[],
+            depth=0,
+            max_depth=max_depth,
+        ),
+    }
+
+
 def export_entrypoint(
     script_name: str,
     *,
     app_spec: str | None = None,
     allow_direct: bool = True,
+    from_help: bool = False,
+    script_path: str | None = None,
 ) -> dict[str, Any]:
     """Discover an installed `console_scripts` entry point and export its `clapshim` manifest.
+
+    Falls back to parsing `--help` output when no supported framework object is found
+    and an executable script path is available.
 
     Args:
         script_name: Name of the installed console script (e.g. `"mknodes"`).
         app_spec: Optional explicit `module:attr` pointing to the CLI app object.
         allow_direct: Whether eligible leaf commands may use direct lazy dispatch.
+        from_help: Force parsing `--help` output instead of framework introspection.
+        script_path: Optional path to the original executable script for `--help` fallback.
 
     Returns:
         JSON-serializable manifest dict (schema v1).
@@ -529,6 +652,21 @@ def export_entrypoint(
         else:
             ep_module = ep.value
 
+    resolved_script = script_path or shutil.which(script_name)
+    if from_help:
+        if not resolved_script:
+            msg = f"Cannot run `--from-help`: executable for {script_name!r} not found."
+            raise LookupError(msg)
+        return export_from_help(
+            resolved_script,
+            name=script_name,
+            version=version,
+            python=sys.executable,
+            entrypoint_module=ep_module,
+            entrypoint_attr=ep_attr,
+            extra_watched=watched,
+        )
+
     if app_spec:
         cli_obj, spec_mod, spec_attr, spec_watched = _resolve_object_spec(app_spec)
         watched.extend(spec_watched)
@@ -536,6 +674,16 @@ def export_entrypoint(
             ep_module, ep_attr = spec_mod, spec_attr
     else:
         if not eps:
+            if resolved_script:
+                return export_from_help(
+                    resolved_script,
+                    name=script_name,
+                    version=version,
+                    python=sys.executable,
+                    entrypoint_module=ep_module,
+                    entrypoint_attr=ep_attr,
+                    extra_watched=watched,
+                )
             msg = (
                 f"No console_scripts entry point found for {script_name!r}; "
                 "pass `--app module:attr`."
@@ -547,6 +695,16 @@ def export_entrypoint(
         ep_obj = eps[0].load()
         cli_obj = _discover_cli_object(ep_obj, module)
         if cli_obj is None:
+            if resolved_script:
+                return export_from_help(
+                    resolved_script,
+                    name=script_name,
+                    version=version,
+                    python=sys.executable,
+                    entrypoint_module=ep_module,
+                    entrypoint_attr=ep_attr,
+                    extra_watched=watched,
+                )
             msg = (
                 f"Could not discover a supported CLI app from entry point "
                 f"{eps[0].value!r}; pass `--app module:attr`."
@@ -580,6 +738,15 @@ def _cli_main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Disable direct lazy dispatch (always use passthrough exec)",
     )
+    parser.add_argument(
+        "--from-help",
+        action="store_true",
+        help="Parse `--help` output heuristically instead of introspecting the CLI object",
+    )
+    parser.add_argument(
+        "--script-path",
+        help="Path to the original executable script (used for `--from-help` fallback)",
+    )
     parser.add_argument("-o", "--output", help="Write JSON manifest to path (default: stdout)")
     args = parser.parse_args(argv)
 
@@ -587,6 +754,8 @@ def _cli_main(argv: list[str] | None = None) -> int:
         args.script,
         app_spec=args.app_spec,
         allow_direct=not args.no_direct,
+        from_help=args.from_help,
+        script_path=args.script_path,
     )
     encoded = json.dumps(manifest, indent=2) + "\n"
     if args.output:

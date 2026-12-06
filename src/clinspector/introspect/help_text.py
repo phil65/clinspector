@@ -210,11 +210,14 @@ def parse_help_text(text: str) -> CommandInfo:
             elif kind == "commands":
                 add_command(_command_name(entry.term, prog), entry.help)
             elif kind == "positional":
-                if match := _CHOICES_RE.match(entry.term):  # argparse subparsers
+                if (match := _CHOICES_RE.match(entry.term)) or (
+                    entry.term.startswith("{") and entry.term.endswith("}") and entry.children
+                ):  # argparse subparsers
                     for child in entry.children:
                         add_command(_command_name(child.term, prog), child.help)
-                    for name in re.split(r"[|,]", match["choices"]):
-                        add_command(name.strip(), "")
+                    if match:
+                        for name in re.split(r"[|,]", match["choices"]):
+                            add_command(name.strip(), "")
                 else:
                     name = entry.term.strip("<>[]").lower()
                     params.append(

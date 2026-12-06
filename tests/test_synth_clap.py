@@ -1,9 +1,11 @@
 import enum
 import pathlib
+import stat
+import sys
 
 import pytest
 
-from clinspector.synthesis.synth_clap import SCHEMA_VERSION, export_manifest
+from clinspector.synthesis.synth_clap import SCHEMA_VERSION, export_from_help, export_manifest
 
 
 class _Color(enum.StrEnum):
@@ -135,3 +137,27 @@ def test_export_manifest_group_with_callback_forces_passthrough_for_children():
         "mode": "passthrough",
         "reason": "parent group has callback or stateful options",
     }
+
+
+def test_export_from_help_parses_opaque_argparse_script(tmp_path: pathlib.Path):
+    script = tmp_path / "opaque_tool"
+    script.write_text(
+        f"#!{sys.executable}\n"
+        "import argparse\n"
+        "p = argparse.ArgumentParser(prog='opaque', description='Opaque CLI tool.')\n"
+        "sub = p.add_subparsers(dest='cmd')\n"
+        "b = sub.add_parser('build', help='Build project')\n"
+        "b.add_argument('--release', action='store_true', help='Release build')\n"
+        "p.parse_args()\n",
+        encoding="utf-8",
+    )
+    script.chmod(script.stat().st_mode | stat.S_IXUSR)
+
+    manifest = export_from_help(script, name="opaque", version="0.2.0")
+    assert manifest["schema_version"] == SCHEMA_VERSION
+    assert manifest["name"] == "opaque"
+    assert manifest["version"] == "0.2.0"
+    assert "build" in manifest["command"]["subcommands"]
+    build_cmd = manifest["command"]["subcommands"]["build"]
+    assert build_cmd["dispatch"] == {"mode": "passthrough", "reason": "parsed from --help"}
+    assert any("--release" in p["opts"] for p in build_cmd["params"])
