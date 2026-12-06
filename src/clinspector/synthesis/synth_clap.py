@@ -1,0 +1,572 @@
+"""Export `CommandInfo` trees as `clapshim` JSON manifests (schema v1).
+
+The manifest contains everything the native Rust `clapshim` binary needs to:
+- Serve `--help`, `--version`, argument validation, and shell tab-completions in ~2-3 ms
+  without starting Python.
+- Execute valid commands either via direct lazy function dispatch (when safe) or via
+  lossless pass-through `exec` of the original Python entrypoint.
+"""
+
+import dis
+import enum
+import importlib
+import importlib.metadata
+import inspect
+import json
+import pathlib
+import sys
+from typing import TYPE_CHECKING, Any, Union, get_args, get_origin
+
+from clinspector.introspect import get_cmd_info
+from clinspector.synthesis import is_help_param
+
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from clinspector.models.commandinfo import CommandInfo
+    from clinspector.models.param import Param
+
+SCHEMA_VERSION = 1
+
+_JSON_PRIMITIVES = (str, int, float, bool, type(None))
+_DIRECT_SIMPLE_TYPES = (str, int, float, bool)
+_PASSTHROUGH_PARAM_TYPE_NAMES = {"Context", "CallbackParam", "IO", "Input", "Output"}
+
+
+def _json_safe(value: Any) -> Any:
+    """Convert a Python default value into a JSON-serializable representation."""
+    if value is None or isinstance(value, bool | int | float | str):
+        return value
+    if isinstance(value, pathlib.PurePath):
+        return str(value)
+    if isinstance(value, enum.Enum):
+        return _json_safe(value.value)
+    if isinstance(value, list | tuple):
+        return [_json_safe(v) for v in value]
+    # Sentinel defaults such as Click's UNSET or Pydantic/Typer OptionInfo objects.
+    return None
+
+
+def _unwrap_optional(annotation: Any) -> Any:
+    """Strip `T | None` / `Optional[T]` down to `T`."""
+    origin = get_origin(annotation)
+    if origin is Union or str(origin) == "types.UnionType":
+        non_none = [a for a in get_args(annotation) if a is not type(None)]
+        if len(non_none) == 1:
+            return non_none[0]
+    return annotation
+
+
+def _coercion_for_annotation(annotation: Any) -> str | None:  # noqa: PLR0911
+    """Return a coercion tag for direct dispatch, or `None` if unsupported.
+
+    Supported tags:
+    - `"raw"` (JSON primitive passed through as-is)
+    - `"path"` (`pathlib.Path(val)`)
+    - `"enum:<module>:<qualname>"` (`EnumCls(val)`)
+    - `"list:<inner>"` (coerce each list item)
+    """
+    if annotation is inspect.Parameter.empty or annotation is Any:
+        return "raw"
+    # Handle Annotated[T, ...]
+    origin = get_origin(annotation)
+    if str(origin) in {"typing.Annotated", "<class 'typing.Annotated'>"}:
+        args = get_args(annotation)
+        if args:
+            return _coercion_for_annotation(args[0])
+    inner = _unwrap_optional(annotation)
+    inner_origin = get_origin(inner)
+    if inner_origin is list or inner_origin is tuple:
+        args = get_args(inner)
+        if not args:
+            return "raw"
+        item_coercion = _coercion_for_annotation(args[0])
+        if item_coercion is None:
+            return None
+        return "raw" if item_coercion == "raw" else f"list:{item_coercion}"
+    if str(inner_origin) == "typing.Literal":
+        return "raw"
+    if inner in _DIRECT_SIMPLE_TYPES:
+        return "raw"
+    if isinstance(inner, type):
+        if inner.__name__ in _PASSTHROUGH_PARAM_TYPE_NAMES:
+            return None
+        if issubclass(inner, pathlib.PurePath):
+            return "path"
+        if issubclass(inner, enum.Enum) and "<locals>" not in inner.__qualname__:
+            return f"enum:{inner.__module__}:{inner.__qualname__}"
+    return None
+
+
+def _is_importable_callable(fn: Callable[..., Any]) -> bool:
+    """Return True if `fn` can be imported directly via `module` + `qualname`."""
+    module_name = getattr(fn, "__module__", None)
+    qualname = getattr(fn, "__qualname__", None)
+    if not module_name or not qualname or "<locals>" in qualname:
+        return False
+    try:
+        obj: Any = importlib.import_module(module_name)
+        for part in qualname.split("."):
+            obj = getattr(obj, part)
+    except Exception:  # noqa: BLE001
+        return False
+    return obj is fn
+
+
+def _unwrap_typer_callbacks(
+    instance: Any,
+) -> dict[tuple[str, ...], tuple[Callable[..., Any] | None, bool]]:
+    """Map command path tuples to `(original_callback, has_param_callbacks)` for Typer/Click.
+
+    Returns an empty mapping for other frameworks.
+    """
+    result: dict[tuple[str, ...], tuple[Callable[..., Any] | None, bool]] = {}
+    # Handle Typer instances via `typer.main.get_command` + registered commands
+    typer_cmds = getattr(instance, "registered_commands", None)
+    typer_groups = getattr(instance, "registered_groups", None)
+    if typer_cmds is not None and typer_groups is not None:
+        _collect_typer_callbacks(instance, (), result)
+        return result
+    # Handle Click Command / Group directly
+    if hasattr(instance, "params") and hasattr(instance, "get_params"):
+        _collect_click_callbacks(instance, (), result)
+    return result
+
+
+def _collect_typer_callbacks(
+    app: Any,
+    prefix: tuple[str, ...],
+    out: dict[tuple[str, ...], tuple[Callable[..., Any] | None, bool]],
+) -> None:
+    try:
+        from typer.main import get_command
+
+        click_cmd = get_command(app)
+    except Exception:  # noqa: BLE001
+        click_cmd = None
+
+    root_cb = getattr(getattr(app, "registered_callback", None), "callback", None)
+    root_has_param_cb = _click_cmd_has_param_callbacks(click_cmd)
+    out[prefix] = (root_cb, root_has_param_cb)
+
+    click_subcommands = getattr(click_cmd, "commands", {}) if click_cmd is not None else {}
+    for cmd_info in getattr(app, "registered_commands", []):
+        cb = cmd_info.callback
+        name = cmd_info.name or (cb.__name__.replace("_", "-") if cb else "")
+        if not name:
+            continue
+        sub_click = click_subcommands.get(name)
+        out[(*prefix, name)] = (cb, _click_cmd_has_param_callbacks(sub_click))
+
+    for grp_info in getattr(app, "registered_groups", []):
+        if grp_info.typer_instance is None:
+            continue
+        grp_name = grp_info.name or getattr(grp_info.typer_instance.info, "name", None) or ""
+        if grp_name:
+            _collect_typer_callbacks(grp_info.typer_instance, (*prefix, grp_name), out)
+
+
+def _collect_click_callbacks(
+    cmd: Any,
+    prefix: tuple[str, ...],
+    out: dict[tuple[str, ...], tuple[Callable[..., Any] | None, bool]],
+) -> None:
+    out[prefix] = (getattr(cmd, "callback", None), _click_cmd_has_param_callbacks(cmd))
+    for name, sub in getattr(cmd, "commands", {}).items():
+        _collect_click_callbacks(sub, (*prefix, name), out)
+
+
+def _click_cmd_has_param_callbacks(cmd: Any) -> bool:
+    if cmd is None:
+        return False
+    return any(getattr(p, "callback", None) is not None for p in getattr(cmd, "params", []))
+
+
+def _analyze_direct_dispatch(  # noqa: PLR0911
+    cmd_info: CommandInfo,
+    callback: Callable[..., Any] | None,
+    *,
+    has_param_callbacks: bool,
+    ancestor_has_callback: bool,
+    allow_direct: bool,
+) -> dict[str, Any]:
+    """Decide whether `cmd_info` can be dispatched directly or must pass through."""
+    if (
+        not allow_direct
+        or ancestor_has_callback
+        or has_param_callbacks
+        or callback is None
+        or cmd_info.subcommands
+    ):
+        return {"mode": "passthrough"}
+
+    unwrapped = inspect.unwrap(callback)
+    if inspect.iscoroutinefunction(unwrapped) or not _is_importable_callable(unwrapped):
+        return {"mode": "passthrough"}
+
+    # Check params for features requiring full framework runtime
+    for p in cmd_info.params:
+        if is_help_param(p):
+            continue
+        if p.is_eager or not p.expose_value or p.prompt:
+            return {"mode": "passthrough"}
+
+    try:
+        sig = inspect.signature(unwrapped)
+        annotations = inspect.get_annotations(unwrapped, eval_str=True)
+    except Exception:  # noqa: BLE001
+        return {"mode": "passthrough"}
+
+    param_names = {p.name for p in cmd_info.params if not is_help_param(p)}
+    coercions: dict[str, str] = {}
+    for pname, sig_param in sig.parameters.items():
+        if sig_param.kind in {
+            inspect.Parameter.VAR_POSITIONAL,
+            inspect.Parameter.VAR_KEYWORD,
+        }:
+            return {"mode": "passthrough"}
+        if pname not in param_names:
+            # Extra parameter (e.g. injected click.Context) not represented in CLI params
+            return {"mode": "passthrough"}
+        ann = annotations.get(pname, sig_param.annotation)
+        tag = _coercion_for_annotation(ann)
+        if tag is None:
+            return {"mode": "passthrough"}
+        if tag != "raw":
+            coercions[pname] = tag
+
+    return {
+        "mode": "direct",
+        "module": unwrapped.__module__,
+        "qualname": unwrapped.__qualname__,
+        "coercions": coercions,
+    }
+
+
+def _param_to_manifest(p: Param) -> dict[str, Any]:
+    """Serialize a `Param` into the `clapshim` JSON representation."""
+    return {
+        "name": p.name,
+        "param_type_name": p.param_type_name,
+        "opts": list(p.opts),
+        "secondary_opts": list(p.secondary_opts),
+        "help": p.help,
+        "default": _json_safe(p.default),
+        "envvar": p.envvar,
+        "type": p.type,
+        "required": bool(p.required),
+        "is_flag": bool(p.is_flag),
+        "flag_value": bool(p.flag_value),
+        "count": bool(p.count),
+        "multiple": bool(p.multiple),
+        "nargs": p.nargs,
+        "hidden": bool(p.hidden),
+        "metavar": p.metavar,
+        "choices": list(p.choices) if p.choices is not None else None,
+        "is_eager": bool(p.is_eager),
+        "expose_value": bool(p.expose_value),
+    }
+
+
+def _collect_source_file(obj: Any, watched: set[pathlib.Path]) -> None:
+    if obj is None:
+        return
+    try:
+        src = inspect.getsourcefile(inspect.unwrap(obj))
+    except Exception:  # noqa: BLE001
+        src = None
+    if src:
+        path = pathlib.Path(src).resolve()
+        if path.is_file():
+            watched.add(path)
+
+
+def _is_noop_callback(fn: Callable[..., Any] | None) -> bool:
+    """Return True if `fn` is `None` or an empty/docstring-only function."""
+    if fn is None:
+        return True
+    try:
+        unwrapped = inspect.unwrap(fn)
+        instrs = [i for i in dis.get_instructions(unwrapped) if i.opname != "RESUME"]
+    except Exception:  # noqa: BLE001
+        return False
+    if len(instrs) == 1 and instrs[0].opname == "RETURN_CONST" and instrs[0].argval is None:
+        return True
+    return (
+        len(instrs) == 2  # noqa: PLR2004
+        and instrs[0].opname == "LOAD_CONST"
+        and instrs[0].argval is None
+        and instrs[1].opname == "RETURN_VALUE"
+    )
+
+
+def _command_to_manifest(
+    cmd: CommandInfo,
+    *,
+    path: tuple[str, ...],
+    extra_callbacks: dict[tuple[str, ...], tuple[Callable[..., Any] | None, bool]],
+    ancestor_has_callback: bool,
+    allow_direct: bool,
+    watched: set[pathlib.Path],
+) -> dict[str, Any]:
+    cb_override, has_param_cb = extra_callbacks.get(path, (None, False))
+    callback = cb_override if cb_override is not None else cmd.callback
+    _collect_source_file(callback, watched)
+
+    params = [_param_to_manifest(p) for p in cmd.params if not is_help_param(p)]
+    dispatch = _analyze_direct_dispatch(
+        cmd,
+        callback,
+        has_param_callbacks=has_param_cb,
+        ancestor_has_callback=ancestor_has_callback,
+        allow_direct=allow_direct,
+    )
+    has_stateful_params = any(p["expose_value"] and not p["is_eager"] for p in params)
+    has_own_callback = callback is not None and not _is_noop_callback(callback)
+    child_ancestor_cb = ancestor_has_callback or (
+        bool(cmd.subcommands) and (has_own_callback or has_stateful_params)
+    )
+
+    subcommands = {
+        sub_name: _command_to_manifest(
+            sub_cmd,
+            path=(*path, sub_name),
+            extra_callbacks=extra_callbacks,
+            ancestor_has_callback=child_ancestor_cb,
+            allow_direct=allow_direct,
+            watched=watched,
+        )
+        for sub_name, sub_cmd in cmd.subcommands.items()
+    }
+    return {
+        "name": cmd.name,
+        "description": cmd.description,
+        "usage": cmd.usage,
+        "epilog": cmd.epilog,
+        "deprecated": bool(cmd.deprecated),
+        "hidden": bool(cmd.hidden),
+        "has_callback": has_own_callback,
+        "dispatch": dispatch,
+        "params": params,
+        "subcommands": subcommands,
+    }
+
+
+def export_manifest(
+    instance: Any,
+    *,
+    name: str | None = None,
+    version: str | None = None,
+    python: str | None = None,
+    entrypoint_module: str = "",
+    entrypoint_attr: str = "",
+    allow_direct: bool = True,
+    extra_watched: list[pathlib.Path] | None = None,
+) -> dict[str, Any]:
+    """Export a CLI object (Typer, Click, Cleo, Cappa, Cyclopts, argparse) as a manifest dict.
+
+    Args:
+        instance: CLI application object supported by `clinspector.get_cmd_info`.
+        name: Override command name (defaults to introspected name).
+        version: Optional package/CLI version string.
+        python: Path to Python interpreter to execute commands with (defaults to `sys.executable`).
+        entrypoint_module: Importable module of the console script entrypoint.
+        entrypoint_attr: Callable attribute on `entrypoint_module`.
+        allow_direct: Whether eligible leaf commands may use direct lazy dispatch.
+        extra_watched: Additional source files to watch for mtime staleness checks.
+
+    Returns:
+        JSON-serializable manifest dict (schema v1).
+    """
+    info = get_cmd_info(instance)
+    if info is None:
+        msg = f"Unsupported CLI object: {type(instance)!r}"
+        raise TypeError(msg)
+
+    cmd_name = name or info.name
+    if not cmd_name:
+        msg = "CLI command name could not be determined; pass `name=...`."
+        raise ValueError(msg)
+    info.name = cmd_name
+
+    watched: set[pathlib.Path] = set(extra_watched or [])
+    extra_callbacks = _unwrap_typer_callbacks(instance)
+    command_dict = _command_to_manifest(
+        info,
+        path=(),
+        extra_callbacks=extra_callbacks,
+        ancestor_has_callback=False,
+        allow_direct=allow_direct,
+        watched=watched,
+    )
+
+    watched_entries = []
+    for file_path in sorted(watched):
+        try:
+            mtime_ns = file_path.stat().st_mtime_ns
+        except OSError:
+            continue
+        watched_entries.append({"path": str(file_path), "mtime_ns": mtime_ns})
+
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "name": cmd_name,
+        "version": version,
+        "python": python or sys.executable,
+        "entrypoint": {
+            "module": entrypoint_module,
+            "attr": entrypoint_attr,
+        },
+        "watched_files": watched_entries,
+        "command": command_dict,
+    }
+
+
+def _discover_cli_object(obj: Any, module: Any) -> Any | None:
+    """Resolve the underlying CLI app object from an entrypoint callable or module."""
+    if get_cmd_info(obj) is not None:
+        return obj
+
+    # 1. Inspect globals referenced by wrapper `main()` functions (e.g. `def main(): cli()`)
+    code = getattr(obj, "__code__", None)
+    fn_globals = getattr(obj, "__globals__", None)
+    if code is not None and isinstance(fn_globals, dict):
+        for ref_name in code.co_names:
+            candidate = fn_globals.get(ref_name)
+            if candidate is not None and get_cmd_info(candidate) is not None:
+                return candidate
+
+    # 2. Check conventional attribute names on the entrypoint module
+    for attr_name in ("cli", "app", "main", "parser", "command"):
+        candidate = getattr(module, attr_name, None)
+        if candidate is not None and candidate is not obj and get_cmd_info(candidate) is not None:
+            return candidate
+
+    # 3. Scan all public attributes on the entrypoint module
+    for attr_name, candidate in vars(module).items():
+        if attr_name.startswith("_") or candidate is obj:
+            continue
+        if get_cmd_info(candidate) is not None:
+            return candidate
+    return None
+
+
+def _resolve_object_spec(spec: str) -> tuple[Any, str, str, list[pathlib.Path]]:
+    """Load an explicit `module:attr` specification."""
+    if ":" not in spec:
+        msg = f"Expected `module:attr` specification, got {spec!r}"
+        raise ValueError(msg)
+    mod_name, attr_path = spec.split(":", 1)
+    module = importlib.import_module(mod_name)
+    obj: Any = module
+    for part in attr_path.split("."):
+        obj = getattr(obj, part)
+    watched: list[pathlib.Path] = []
+    if mod_file := getattr(module, "__file__", None):
+        watched.append(pathlib.Path(mod_file).resolve())
+    return obj, mod_name, attr_path, watched
+
+
+def export_entrypoint(
+    script_name: str,
+    *,
+    app_spec: str | None = None,
+    allow_direct: bool = True,
+) -> dict[str, Any]:
+    """Discover an installed `console_scripts` entry point and export its `clapshim` manifest.
+
+    Args:
+        script_name: Name of the installed console script (e.g. `"mknodes"`).
+        app_spec: Optional explicit `module:attr` pointing to the CLI app object.
+        allow_direct: Whether eligible leaf commands may use direct lazy dispatch.
+
+    Returns:
+        JSON-serializable manifest dict (schema v1).
+    """
+    eps = list(importlib.metadata.entry_points(group="console_scripts", name=script_name))
+    version: str | None = None
+    ep_module = ""
+    ep_attr = ""
+    watched: list[pathlib.Path] = []
+
+    if eps:
+        ep = eps[0]
+        if ep.dist is not None:
+            version = ep.dist.version
+        if ":" in ep.value:
+            ep_module, ep_attr = ep.value.split(":", 1)
+        else:
+            ep_module = ep.value
+
+    if app_spec:
+        cli_obj, spec_mod, spec_attr, spec_watched = _resolve_object_spec(app_spec)
+        watched.extend(spec_watched)
+        if not ep_module:
+            ep_module, ep_attr = spec_mod, spec_attr
+    else:
+        if not eps:
+            msg = (
+                f"No console_scripts entry point found for {script_name!r}; "
+                "pass `--app module:attr`."
+            )
+            raise LookupError(msg)
+        module = importlib.import_module(ep_module)
+        if mod_file := getattr(module, "__file__", None):
+            watched.append(pathlib.Path(mod_file).resolve())
+        ep_obj = eps[0].load()
+        cli_obj = _discover_cli_object(ep_obj, module)
+        if cli_obj is None:
+            msg = (
+                f"Could not discover a supported CLI app from entry point "
+                f"{eps[0].value!r}; pass `--app module:attr`."
+            )
+            raise LookupError(msg)
+
+    return export_manifest(
+        cli_obj,
+        name=script_name,
+        version=version,
+        python=sys.executable,
+        entrypoint_module=ep_module,
+        entrypoint_attr=ep_attr,
+        allow_direct=allow_direct,
+        extra_watched=watched,
+    )
+
+
+def _cli_main(argv: list[str] | None = None) -> int:
+    """Minimal stdlib CLI (`python -m clinspector.synthesis.synth_clap`) used by `clapshim`."""
+    import argparse
+
+    parser = argparse.ArgumentParser(
+        prog="python -m clinspector.synthesis.synth_clap",
+        description="Export a Python CLI as a clapshim JSON manifest.",
+    )
+    parser.add_argument("script", help="Installed console_scripts name (e.g. mknodes)")
+    parser.add_argument("--app", dest="app_spec", help="Explicit module:attr for the CLI object")
+    parser.add_argument(
+        "--no-direct",
+        action="store_true",
+        help="Disable direct lazy dispatch (always use passthrough exec)",
+    )
+    parser.add_argument("-o", "--output", help="Write JSON manifest to path (default: stdout)")
+    args = parser.parse_args(argv)
+
+    manifest = export_entrypoint(
+        args.script,
+        app_spec=args.app_spec,
+        allow_direct=not args.no_direct,
+    )
+    encoded = json.dumps(manifest, indent=2) + "\n"
+    if args.output:
+        out_path = pathlib.Path(args.output)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(encoded, encoding="utf-8")
+    else:
+        sys.stdout.write(encoded)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(_cli_main())

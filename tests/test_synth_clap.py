@@ -1,0 +1,124 @@
+import enum
+import pathlib
+
+import pytest
+
+from clinspector.synthesis.synth_clap import SCHEMA_VERSION, export_manifest
+
+
+class _Color(enum.StrEnum):
+    RED = "red"
+    BLUE = "blue"
+
+
+def _simple_leaf(target: pathlib.Path, color: _Color = _Color.RED, verbose: bool = False) -> None:
+    """Simple leaf command eligible for direct dispatch."""
+
+
+def _click_group_callback(debug: bool = False) -> None:
+    """Group callback."""
+
+
+def _click_subcommand(name: str, count: int = 1) -> None:
+    """Subcommand under a group."""
+
+
+def test_export_manifest_click_direct_and_passthrough():
+    click = pytest.importorskip("click")
+
+    @click.group()
+    def root() -> None:
+        """Root group."""
+
+    root.add_command(
+        click.Command(
+            name="simple",
+            callback=_simple_leaf,
+            params=[
+                click.Argument(["target"], type=click.Path(path_type=pathlib.Path)),
+                click.Option(["--color"], type=click.Choice(["red", "blue"]), default="red"),
+                click.Option(["-v", "--verbose"], is_flag=True, default=False),
+            ],
+            help="Simple command.",
+        )
+    )
+
+    @root.command()
+    @click.pass_context
+    def with_ctx(ctx: click.Context) -> None:
+        """Needs click context."""
+        _ = ctx
+
+    manifest = export_manifest(
+        root,
+        name="demo",
+        version="1.2.3",
+        entrypoint_module="demo.cli",
+        entrypoint_attr="root",
+    )
+    assert manifest["schema_version"] == SCHEMA_VERSION
+    assert manifest["name"] == "demo"
+    assert manifest["version"] == "1.2.3"
+    assert manifest["entrypoint"] == {"module": "demo.cli", "attr": "root"}
+
+    simple = manifest["command"]["subcommands"]["simple"]
+    assert simple["dispatch"]["mode"] == "direct"
+    assert simple["dispatch"]["module"] == _simple_leaf.__module__
+    assert simple["dispatch"]["qualname"] == "_simple_leaf"
+    assert simple["dispatch"]["coercions"]["target"] == "path"
+    assert simple["dispatch"]["coercions"]["color"].startswith("enum:")
+
+    # Help param is omitted so clap manages --help itself
+    param_names = [p["name"] for p in simple["params"]]
+    assert "help" not in param_names
+    assert param_names == ["target", "color", "verbose"]
+
+    # Command with click.Context falls back to passthrough
+    with_ctx_cmd = manifest["command"]["subcommands"]["with-ctx"]
+    assert with_ctx_cmd["dispatch"] == {"mode": "passthrough"}
+
+    # allow_direct=False forces passthrough everywhere
+    passthrough_manifest = export_manifest(root, name="demo", allow_direct=False)
+    assert passthrough_manifest["command"]["subcommands"]["simple"]["dispatch"] == {
+        "mode": "passthrough"
+    }
+
+
+def test_export_manifest_typer_param_callback_forces_passthrough():
+    typer = pytest.importorskip("typer")
+
+    app = typer.Typer(name="mytyper", help="Demo Typer app.")
+    app.command(name="direct")(_simple_leaf)
+
+    def _opt_cb(value: bool) -> bool:
+        return value
+
+    @app.command(name="with-cb")
+    def with_cb(flag: bool = typer.Option(False, "--flag", callback=_opt_cb)) -> None:
+        _ = flag
+
+    manifest = export_manifest(app, name="mytyper")
+    assert manifest["command"]["subcommands"]["direct"]["dispatch"]["mode"] == "direct"
+    assert manifest["command"]["subcommands"]["with-cb"]["dispatch"] == {"mode": "passthrough"}
+
+
+def test_export_manifest_group_with_callback_forces_passthrough_for_children():
+    click = pytest.importorskip("click")
+
+    grp = click.Group(
+        name="grp",
+        callback=_click_group_callback,
+        params=[click.Option(["--debug"], is_flag=True, default=False)],
+    )
+    grp.add_command(
+        click.Command(
+            name="run",
+            callback=_click_subcommand,
+            params=[
+                click.Argument(["name"]),
+                click.Option(["--count"], type=int, default=1),
+            ],
+        )
+    )
+    manifest = export_manifest(grp, name="grp")
+    assert manifest["command"]["subcommands"]["run"]["dispatch"] == {"mode": "passthrough"}
