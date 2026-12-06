@@ -3,9 +3,12 @@
 Introspect Python CLI apps (Typer, Click, Cleo, Cappa, Cyclopts, argparse) into structured data.
 """
 
-from importlib.metadata import version
+from importlib.metadata import PackageNotFoundError, version
 
-__version__ = version("clinspector")
+try:
+    __version__ = version("clinspector")
+except PackageNotFoundError:
+    __version__ = "0.0.0"
 __title__ = "CLInspector"
 
 __author__ = "Philipp Temminghoff"
