@@ -1,6 +1,5 @@
 import enum
 import pathlib
-import stat
 import sys
 
 import pytest
@@ -140,9 +139,8 @@ def test_export_manifest_group_with_callback_forces_passthrough_for_children():
 
 
 def test_export_from_help_parses_opaque_argparse_script(tmp_path: pathlib.Path):
-    script = tmp_path / "opaque_tool"
+    script = tmp_path / "opaque_tool.py"
     script.write_text(
-        f"#!{sys.executable}\n"
         "import argparse\n"
         "p = argparse.ArgumentParser(prog='opaque', description='Opaque CLI tool.')\n"
         "sub = p.add_subparsers(dest='cmd')\n"
@@ -151,9 +149,8 @@ def test_export_from_help_parses_opaque_argparse_script(tmp_path: pathlib.Path):
         "p.parse_args()\n",
         encoding="utf-8",
     )
-    script.chmod(script.stat().st_mode | stat.S_IXUSR)
 
-    manifest = export_from_help(script, name="opaque", version="0.2.0")
+    manifest = export_from_help([sys.executable, str(script)], name="opaque", version="0.2.0")
     assert manifest["schema_version"] == SCHEMA_VERSION
     assert manifest["name"] == "opaque"
     assert manifest["version"] == "0.2.0"

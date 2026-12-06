@@ -317,17 +317,21 @@ def _is_noop_callback(fn: Callable[..., Any] | None) -> bool:
         return True
     try:
         unwrapped = inspect.unwrap(fn)
-        instrs = [i for i in dis.get_instructions(unwrapped) if i.opname != "RESUME"]
+        instrs = [
+            i
+            for i in dis.get_instructions(unwrapped)
+            if i.opname not in {"RESUME", "NOP", "NOT_TAKEN"}
+        ]
     except Exception:  # noqa: BLE001
         return False
     if len(instrs) == 1 and instrs[0].opname == "RETURN_CONST" and instrs[0].argval is None:
         return True
-    return (
-        len(instrs) == 2  # noqa: PLR2004
-        and instrs[0].opname == "LOAD_CONST"
-        and instrs[0].argval is None
-        and instrs[1].opname == "RETURN_VALUE"
-    )
+    if len(instrs) == 2 and instrs[1].opname == "RETURN_VALUE":  # noqa: PLR2004
+        return (
+            instrs[0].opname in {"LOAD_CONST", "LOAD_COMMON_CONSTANT", "LOAD_NONE"}
+            and instrs[0].argval is None
+        )
+    return False
 
 
 def _command_to_manifest(
@@ -561,7 +565,7 @@ def _help_command_to_manifest(
 
 
 def export_from_help(
-    executable: str | pathlib.Path,
+    executable: str | pathlib.Path | list[str],
     *,
     name: str | None = None,
     version: str | None = None,
@@ -576,14 +580,14 @@ def export_from_help(
     Useful as a fallback for opaque CLIs (e.g. `argparse` built inside `main()`, `fire`,
     or custom scripts) that do not expose a top-level framework object.
     """
-    exe_str = str(executable)
-    help_text = _run_help_output([exe_str])
+    base_cmd = list(executable) if isinstance(executable, list) else [str(executable)]
+    help_text = _run_help_output(base_cmd)
     if not help_text:
-        msg = f"Could not capture `--help` output from {exe_str!r}"
+        msg = f"Could not capture `--help` output from {base_cmd!r}"
         raise RuntimeError(msg)
 
     root_info = parse_help_text(help_text)
-    cmd_name = name or root_info.name or pathlib.Path(exe_str).stem
+    cmd_name = name or root_info.name or pathlib.Path(base_cmd[-1]).stem
     root_info.name = cmd_name
 
     watched_entries = []
@@ -606,7 +610,7 @@ def export_from_help(
         "watched_files": watched_entries,
         "command": _help_command_to_manifest(
             root_info,
-            base_cmd=[exe_str],
+            base_cmd=base_cmd,
             sub_path=[],
             depth=0,
             max_depth=max_depth,
