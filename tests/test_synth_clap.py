@@ -73,18 +73,20 @@ def test_export_manifest_click_direct_and_passthrough():
     assert "help" not in param_names
     assert param_names == ["target", "color", "verbose"]
 
-    # Command with click.Context falls back to passthrough
+    # Command with click.Context falls back to passthrough with an actionable reason
     with_ctx_cmd = manifest["command"]["subcommands"]["with-ctx"]
-    assert with_ctx_cmd["dispatch"] == {"mode": "passthrough"}
+    assert with_ctx_cmd["dispatch"]["mode"] == "passthrough"
+    assert "reason" in with_ctx_cmd["dispatch"]
 
     # allow_direct=False forces passthrough everywhere
     passthrough_manifest = export_manifest(root, name="demo", allow_direct=False)
     assert passthrough_manifest["command"]["subcommands"]["simple"]["dispatch"] == {
-        "mode": "passthrough"
+        "mode": "passthrough",
+        "reason": "disabled via --no-direct",
     }
 
 
-def test_export_manifest_typer_param_callback_forces_passthrough():
+def test_export_manifest_typer_param_callback_and_help_heading():
     typer = pytest.importorskip("typer")
 
     app = typer.Typer(name="mytyper", help="Demo Typer app.")
@@ -94,12 +96,20 @@ def test_export_manifest_typer_param_callback_forces_passthrough():
         return value
 
     @app.command(name="with-cb")
-    def with_cb(flag: bool = typer.Option(False, "--flag", callback=_opt_cb)) -> None:
+    def with_cb(
+        flag: bool = typer.Option(False, "--flag", callback=_opt_cb, rich_help_panel="Advanced"),
+    ) -> None:
         _ = flag
 
     manifest = export_manifest(app, name="mytyper")
     assert manifest["command"]["subcommands"]["direct"]["dispatch"]["mode"] == "direct"
-    assert manifest["command"]["subcommands"]["with-cb"]["dispatch"] == {"mode": "passthrough"}
+    with_cb_cmd = manifest["command"]["subcommands"]["with-cb"]
+    assert with_cb_cmd["dispatch"] == {
+        "mode": "passthrough",
+        "reason": "option has parameter callback",
+    }
+    flag_param = next(p for p in with_cb_cmd["params"] if p["name"] == "flag")
+    assert flag_param["help_heading"] == "Advanced"
 
 
 def test_export_manifest_group_with_callback_forces_passthrough_for_children():
@@ -121,4 +131,7 @@ def test_export_manifest_group_with_callback_forces_passthrough_for_children():
         )
     )
     manifest = export_manifest(grp, name="grp")
-    assert manifest["command"]["subcommands"]["run"]["dispatch"] == {"mode": "passthrough"}
+    assert manifest["command"]["subcommands"]["run"]["dispatch"] == {
+        "mode": "passthrough",
+        "reason": "parent group has callback or stateful options",
+    }

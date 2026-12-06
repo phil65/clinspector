@@ -114,14 +114,24 @@ def _is_importable_callable(fn: Callable[..., Any]) -> bool:
     return obj is fn
 
 
-def _unwrap_typer_callbacks(
-    instance: Any,
-) -> dict[tuple[str, ...], tuple[Callable[..., Any] | None, bool]]:
-    """Map command path tuples to `(original_callback, has_param_callbacks)` for Typer/Click.
+type _CommandExtra = tuple[Callable[..., Any] | None, bool, dict[str, str]]
 
-    Returns an empty mapping for other frameworks.
-    """
-    result: dict[tuple[str, ...], tuple[Callable[..., Any] | None, bool]] = {}
+
+def _extract_param_headings(cmd: Any) -> dict[str, str]:
+    headings: dict[str, str] = {}
+    if cmd is None:
+        return headings
+    for p in getattr(cmd, "params", []):
+        pname = getattr(p, "name", None)
+        panel = getattr(p, "rich_help_panel", None) or getattr(p, "help_heading", None)
+        if pname and isinstance(panel, str) and panel.strip():
+            headings[pname] = panel.strip()
+    return headings
+
+
+def _unwrap_typer_callbacks(instance: Any) -> dict[tuple[str, ...], _CommandExtra]:
+    """Map command path tuples to `(callback, has_param_callbacks, param_headings)`."""
+    result: dict[tuple[str, ...], _CommandExtra] = {}
     # Handle Typer instances via `typer.main.get_command` + registered commands
     typer_cmds = getattr(instance, "registered_commands", None)
     typer_groups = getattr(instance, "registered_groups", None)
@@ -137,7 +147,7 @@ def _unwrap_typer_callbacks(
 def _collect_typer_callbacks(
     app: Any,
     prefix: tuple[str, ...],
-    out: dict[tuple[str, ...], tuple[Callable[..., Any] | None, bool]],
+    out: dict[tuple[str, ...], _CommandExtra],
 ) -> None:
     try:
         from typer.main import get_command
@@ -148,7 +158,7 @@ def _collect_typer_callbacks(
 
     root_cb = getattr(getattr(app, "registered_callback", None), "callback", None)
     root_has_param_cb = _click_cmd_has_param_callbacks(click_cmd)
-    out[prefix] = (root_cb, root_has_param_cb)
+    out[prefix] = (root_cb, root_has_param_cb, _extract_param_headings(click_cmd))
 
     click_subcommands = getattr(click_cmd, "commands", {}) if click_cmd is not None else {}
     for cmd_info in getattr(app, "registered_commands", []):
@@ -157,7 +167,11 @@ def _collect_typer_callbacks(
         if not name:
             continue
         sub_click = click_subcommands.get(name)
-        out[(*prefix, name)] = (cb, _click_cmd_has_param_callbacks(sub_click))
+        out[(*prefix, name)] = (
+            cb,
+            _click_cmd_has_param_callbacks(sub_click),
+            _extract_param_headings(sub_click),
+        )
 
     for grp_info in getattr(app, "registered_groups", []):
         if grp_info.typer_instance is None:
@@ -170,9 +184,13 @@ def _collect_typer_callbacks(
 def _collect_click_callbacks(
     cmd: Any,
     prefix: tuple[str, ...],
-    out: dict[tuple[str, ...], tuple[Callable[..., Any] | None, bool]],
+    out: dict[tuple[str, ...], _CommandExtra],
 ) -> None:
-    out[prefix] = (getattr(cmd, "callback", None), _click_cmd_has_param_callbacks(cmd))
+    out[prefix] = (
+        getattr(cmd, "callback", None),
+        _click_cmd_has_param_callbacks(cmd),
+        _extract_param_headings(cmd),
+    )
     for name, sub in getattr(cmd, "commands", {}).items():
         _collect_click_callbacks(sub, (*prefix, name), out)
 
@@ -181,6 +199,10 @@ def _click_cmd_has_param_callbacks(cmd: Any) -> bool:
     if cmd is None:
         return False
     return any(getattr(p, "callback", None) is not None for p in getattr(cmd, "params", []))
+
+
+def _passthrough(reason: str) -> dict[str, Any]:
+    return {"mode": "passthrough", "reason": reason}
 
 
 def _analyze_direct_dispatch(  # noqa: PLR0911
@@ -192,31 +214,35 @@ def _analyze_direct_dispatch(  # noqa: PLR0911
     allow_direct: bool,
 ) -> dict[str, Any]:
     """Decide whether `cmd_info` can be dispatched directly or must pass through."""
-    if (
-        not allow_direct
-        or ancestor_has_callback
-        or has_param_callbacks
-        or callback is None
-        or cmd_info.subcommands
-    ):
-        return {"mode": "passthrough"}
+    if not allow_direct:
+        return _passthrough("disabled via --no-direct")
+    if cmd_info.subcommands:
+        return _passthrough("group command")
+    if ancestor_has_callback:
+        return _passthrough("parent group has callback or stateful options")
+    if has_param_callbacks:
+        return _passthrough("option has parameter callback")
+    if callback is None:
+        return _passthrough("command has no callback")
 
     unwrapped = inspect.unwrap(callback)
-    if inspect.iscoroutinefunction(unwrapped) or not _is_importable_callable(unwrapped):
-        return {"mode": "passthrough"}
+    if inspect.iscoroutinefunction(unwrapped):
+        return _passthrough("async callback")
+    if not _is_importable_callable(unwrapped):
+        return _passthrough("callback is not top-level importable")
 
     # Check params for features requiring full framework runtime
     for p in cmd_info.params:
         if is_help_param(p):
             continue
         if p.is_eager or not p.expose_value or p.prompt:
-            return {"mode": "passthrough"}
+            return _passthrough(f"option '{p.name}' requires framework runtime")
 
     try:
         sig = inspect.signature(unwrapped)
         annotations = inspect.get_annotations(unwrapped, eval_str=True)
     except Exception:  # noqa: BLE001
-        return {"mode": "passthrough"}
+        return _passthrough("could not inspect callback signature")
 
     param_names = {p.name for p in cmd_info.params if not is_help_param(p)}
     coercions: dict[str, str] = {}
@@ -225,14 +251,13 @@ def _analyze_direct_dispatch(  # noqa: PLR0911
             inspect.Parameter.VAR_POSITIONAL,
             inspect.Parameter.VAR_KEYWORD,
         }:
-            return {"mode": "passthrough"}
+            return _passthrough(f"variadic parameter '{pname}'")
         if pname not in param_names:
-            # Extra parameter (e.g. injected click.Context) not represented in CLI params
-            return {"mode": "passthrough"}
+            return _passthrough(f"extra framework parameter '{pname}'")
         ann = annotations.get(pname, sig_param.annotation)
         tag = _coercion_for_annotation(ann)
         if tag is None:
-            return {"mode": "passthrough"}
+            return _passthrough(f"unsupported type on parameter '{pname}'")
         if tag != "raw":
             coercions[pname] = tag
 
@@ -244,7 +269,7 @@ def _analyze_direct_dispatch(  # noqa: PLR0911
     }
 
 
-def _param_to_manifest(p: Param) -> dict[str, Any]:
+def _param_to_manifest(p: Param, *, help_heading: str | None = None) -> dict[str, Any]:
     """Serialize a `Param` into the `clapshim` JSON representation."""
     return {
         "name": p.name,
@@ -252,6 +277,7 @@ def _param_to_manifest(p: Param) -> dict[str, Any]:
         "opts": list(p.opts),
         "secondary_opts": list(p.secondary_opts),
         "help": p.help,
+        "help_heading": help_heading,
         "default": _json_safe(p.default),
         "envvar": p.envvar,
         "type": p.type,
@@ -305,16 +331,20 @@ def _command_to_manifest(
     cmd: CommandInfo,
     *,
     path: tuple[str, ...],
-    extra_callbacks: dict[tuple[str, ...], tuple[Callable[..., Any] | None, bool]],
+    extra_callbacks: dict[tuple[str, ...], _CommandExtra],
     ancestor_has_callback: bool,
     allow_direct: bool,
     watched: set[pathlib.Path],
 ) -> dict[str, Any]:
-    cb_override, has_param_cb = extra_callbacks.get(path, (None, False))
+    cb_override, has_param_cb, param_headings = extra_callbacks.get(path, (None, False, {}))
     callback = cb_override if cb_override is not None else cmd.callback
     _collect_source_file(callback, watched)
 
-    params = [_param_to_manifest(p) for p in cmd.params if not is_help_param(p)]
+    params = [
+        _param_to_manifest(p, help_heading=param_headings.get(p.name))
+        for p in cmd.params
+        if not is_help_param(p)
+    ]
     dispatch = _analyze_direct_dispatch(
         cmd,
         callback,
