@@ -73,3 +73,17 @@ def test_get_cmd_info_dispatch(app: typer.Typer) -> None:
     info = get_cmd_info(app)
     assert info is not None
     assert set(info.subcommands) == {"greet", "secret"}
+
+
+def test_usage_without_root_name() -> None:
+    app = typer.Typer()  # no name: click leaves the program name empty
+
+    @app.command()
+    def first(x: int = 1) -> None: ...
+
+    @app.command()
+    def second() -> None: ...
+
+    info = get_info(app)
+    assert info.usage == "[OPTIONS] COMMAND [ARGS]..."
+    assert info["first"].usage == "first [OPTIONS]"

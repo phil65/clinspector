@@ -94,3 +94,17 @@ def test_type_checking_only_annotation():
     target = next(p for p in info.params if p.name == "target")
     assert target.type == "path"
     assert info.execute_callback(target="x") == "deploy x"
+
+
+def test_usage_without_root_name():
+    @click.group(name="")
+    def cli() -> None: ...
+
+    @cli.command()
+    @click.option("--x")
+    def sub(x: str) -> None: ...
+
+    info = get_cmd_info(cli)
+    assert info
+    assert info.usage == "[OPTIONS] COMMAND [ARGS]..."
+    assert info["sub"].usage == "sub [OPTIONS]"

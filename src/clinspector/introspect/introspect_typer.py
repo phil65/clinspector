@@ -81,7 +81,8 @@ def parse(
     return commandinfo.CommandInfo(
         name=command.name or "",
         description=command.help or command.short_help or "",
-        usage=" ".join(full_path) + usage,
+        # a nameless root (typer apps by default) adds no leading space
+        usage=(" ".join(p for p in full_path if p) + usage).strip(),
         params=[_parse_param(p) for p in command.get_params(ctx)],
         subcommands={k: parse(v, parent=ctx) for k, v in subcommands.items()},
         deprecated=bool(command.deprecated),
