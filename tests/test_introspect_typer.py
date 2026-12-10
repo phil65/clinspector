@@ -87,3 +87,13 @@ def test_usage_without_root_name() -> None:
     info = get_info(app)
     assert info.usage == "[OPTIONS] COMMAND [ARGS]..."
     assert info["first"].usage == "first [OPTIONS]"
+
+
+def test_get_cmd_info_accepts_command_built_by_typer(app: typer.Typer) -> None:
+    # typer bundles its own click: its commands are no `click.Command`
+    from typer.main import get_command
+
+    info = get_cmd_info(get_command(app))
+    assert info is not None
+    assert info == get_cmd_info(app)
+    assert get_cmd_info(get_command(app), command="greet") == get_cmd_info(app, command="greet")

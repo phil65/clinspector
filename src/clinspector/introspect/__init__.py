@@ -13,7 +13,7 @@ def get_cmd_info(  # noqa: PLR0911
     """Return a `CommandInfo` object for command of given instance.
 
     Instance can be
-    - a `Typer` instance
+    - a `Typer` instance, or the click command `typer.main.get_command` builds from it
     - a **click** `Command` / `Group` instance
     - a cleo `Application` instance
     - a cappa command class
@@ -31,8 +31,10 @@ def get_cmd_info(  # noqa: PLR0911
     """
     if importlib.util.find_spec("typer"):
         import typer
+        from typer import _click as typer_click  # typer >= 0.29 bundles its own click
 
-        if isinstance(instance, typer.Typer):
+        # a Typer app, or a command built from one (`typer.main.get_command(app)`)
+        if isinstance(instance, typer.Typer | typer_click.Command):
             from clinspector.introspect.introspect_typer import get_info as typer_info
 
             return typer_info(instance, command=command)

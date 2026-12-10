@@ -1,5 +1,6 @@
 from typing import TYPE_CHECKING
 
+from typer import _click
 from typer.core import TyperArgument, TyperOption
 from typer.main import get_command
 
@@ -14,7 +15,6 @@ from clinspector.models import commandinfo, param
 
 if TYPE_CHECKING:
     import typer
-    from typer import _click
 
 
 def _parse_param(p: _click.Parameter) -> param.Param:
@@ -92,11 +92,15 @@ def parse(
     )
 
 
-def get_info(instance: typer.Typer, command: str | None = None) -> commandinfo.CommandInfo:
+def get_info(
+    instance: typer.Typer | _click.Command, command: str | None = None
+) -> commandinfo.CommandInfo:
     """Return a `CommandInfo` object for command of given Typer object.
 
     Args:
-        instance: A `Typer` instance
+        instance: A `Typer` instance, or a command of typer's bundled click
+                  (as `typer.main.get_command` returns it)
         command: The command to get info for (supports dot notation for subcommands).
     """
-    return resolve_command(parse(get_command(instance)), command)
+    root = instance if isinstance(instance, _click.Command) else get_command(instance)
+    return resolve_command(parse(root), command)
