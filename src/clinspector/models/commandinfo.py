@@ -1,4 +1,5 @@
 import dataclasses
+import os
 import subprocess
 from typing import TYPE_CHECKING, Any
 
@@ -163,7 +164,8 @@ class CommandInfo:
             args: Dictionary of parameter name to value mappings
             capture_output: Whether to capture stdout/stderr
             check: Whether to raise exception if command fails
-            env: Environment variables to set for the process
+            env: Environment variables to set for the process, on top of the
+                 current environment
 
         Returns:
             Completed process with results
@@ -177,5 +179,5 @@ class CommandInfo:
             text=True,
             capture_output=capture_output,
             check=check,
-            env=env,
+            env={**os.environ, **env} if env is not None else None,
         )

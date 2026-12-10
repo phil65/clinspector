@@ -1,4 +1,11 @@
+import os
+from typing import TYPE_CHECKING
+
 from clinspector import CommandInfo, Param
+
+
+if TYPE_CHECKING:
+    import pytest
 
 
 def _info() -> CommandInfo:
@@ -92,3 +99,14 @@ def test_execute_cli():
     result = info.execute_cli({"code": "print('hi')"}, capture_output=True)
     assert result.returncode == 0
     assert result.stdout.strip() == "hi"
+
+
+def test_execute_cli_env_extends_environment(monkeypatch: pytest.MonkeyPatch):
+    import sys
+
+    monkeypatch.setenv("CLINSPECTOR_INHERITED", "kept")
+    code = "import os; print(os.environ['CLINSPECTOR_INHERITED'], os.environ['CLINSPECTOR_SET'])"
+    info = CommandInfo(name=sys.executable, params=[Param(name="code", opts=["-c"])])
+    result = info.execute_cli({"code": code}, capture_output=True, env={"CLINSPECTOR_SET": "new"})
+    assert result.stdout.split() == ["kept", "new"]
+    assert "CLINSPECTOR_SET" not in os.environ
