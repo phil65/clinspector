@@ -144,3 +144,15 @@ def test_cyclopts_detection():
     info = get_cmd_info(app)
     assert info is not None
     assert info.name == "detection-test"
+
+
+def test_command_aliases_are_listed_once():
+    app = cyclopts.App(name="tool")
+
+    @app.command(name=["build", "b"])
+    def build(target: str = "all"):
+        """Build things."""
+
+    info = get_info(app)
+    assert list(info.subcommands) == ["build"]
+    assert info["build"].description == "Build things."

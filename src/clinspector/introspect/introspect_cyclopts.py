@@ -87,10 +87,14 @@ def _parse_app(app: App, parent_name: str = "") -> commandinfo.CommandInfo:
 
     # Parse subcommands
     subcommands = {}
+    seen: set[int] = set()
     for cmd_name, sub_app in app._commands.items():
         # Skip help and version commands
         if (cmd_name in app.help_flags) or (cmd_name in app.version_flags):
             continue
+        if id(sub_app) in seen:  # aliases (`name=["build", "b"]`) share one App
+            continue
+        seen.add(id(sub_app))
         try:
             if isinstance(sub_app, CommandSpec):
                 resolved = sub_app.resolve(app)
