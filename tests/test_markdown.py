@@ -102,3 +102,14 @@ def test_get_cmd_markdown_deprecated_param():
     new_section = text.split("### `--new`")[1].split("###")[0]
     assert "**DEPRECATED**" in old_section
     assert "**DEPRECATED**" not in new_section
+
+
+def test_get_cmd_markdown_param_details_are_separate_paragraphs():
+    @click.command()
+    @click.option("--force", is_flag=True, default=False, envvar="FORCE", help="Force it.")
+    def cmd(force: bool) -> None:
+        """Command."""
+
+    text = get_cmd_markdown(cmd)
+    lines = ["Environment variable: FORCE", "**Default:** False", "**Flag**", "Force it."]
+    assert "\n\n".join(lines) in text

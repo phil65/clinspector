@@ -146,3 +146,19 @@ def test_usage_width_does_not_depend_on_terminal(monkeypatch: pytest.MonkeyPatch
     assert usages[0] == usages[1]
     assert max(len(line) for line in usages[0].splitlines()) <= 78  # noqa: PLR2004
     assert "\n" in usages[0]
+
+
+def test_flag_value_of_non_flag_options_is_false():
+    @click.command()
+    @click.option("--name")
+    @click.option("--force", is_flag=True)
+    @click.argument("target")
+    def cmd(name: str, force: bool, target: str) -> None:
+        """Command."""
+
+    info = get_cmd_info(cmd)
+    assert info
+    params = {p.name: p for p in info.params}
+    assert params["name"].flag_value is False
+    assert params["target"].flag_value is False
+    assert params["force"].flag_value is True

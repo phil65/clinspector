@@ -41,24 +41,31 @@ _PARAM_TEMPLATE = """
 
 {% if param.required %}
 **REQUIRED**
+
 {% endif %}
 {% if param.deprecated %}
 **DEPRECATED**
+
 {% endif %}
 {% if param.envvar %}
 Environment variable: {{ param.envvar }}
+
 {% endif %}
 {% if param.multiple %}
 **Multiple values allowed.**
+
 {% endif %}
 {% if param.default is not none and param.default not in ([], "") %}
 **Default:** {{ param.default }}
+
 {% endif %}
 {% if param.choices %}
 **Choices:** {{ param.choices | join(", ") }}
+
 {% endif %}
 {% if param.is_flag %}
 **Flag**
+
 {% endif %}
 {% if param.help %}
 {{ param.help }}

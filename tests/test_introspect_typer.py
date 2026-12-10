@@ -129,3 +129,10 @@ def test_usage_width_does_not_depend_on_terminal(monkeypatch: pytest.MonkeyPatch
     assert usages[0] == usages[1]
     assert max(len(line) for line in usages[0].splitlines()) <= 78  # noqa: PLR2004
     assert "\n" in usages[0]
+
+
+def test_flag_value_of_non_flag_options_is_false(app: typer.Typer) -> None:
+    params = {p.name: p for p in get_info(app, "greet").params}
+    assert params["count"].flag_value is False
+    assert params["name"].flag_value is False
+    assert params["loud"].flag_value is True

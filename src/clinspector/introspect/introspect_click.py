@@ -27,6 +27,8 @@ def _parse_param(p: click.Parameter) -> param.Param:
     dct["type"] = type_name(p.type)
     dct.setdefault("hidden", getattr(p, "hidden", False))
     dct["deprecated"] = bool(getattr(p, "deprecated", False))  # bool or message
+    if not dct.get("is_flag"):
+        dct["flag_value"] = False  # click reports None for options that are no flags
     return param.Param(**dct)
 
 
