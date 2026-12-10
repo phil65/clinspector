@@ -10,6 +10,20 @@ if TYPE_CHECKING:
     from clinspector.models.commandinfo import CommandInfo
 
 
+def usage_width(terminal_width: int | None = None, max_content_width: int | None = None) -> int:
+    """Return the width usage strings are wrapped at, independent of the terminal.
+
+    Follows click's rule for a terminal wider than `max_content_width` (80 by default,
+    giving 78 columns), so generated docs are the same on every machine. Widths an app
+    sets itself (click's `terminal_width` / `max_content_width` context settings) are kept.
+
+    Args:
+        terminal_width: An explicitly configured width.
+        max_content_width: An explicitly configured maximum width.
+    """
+    return terminal_width or max((max_content_width or 80) - 2, 50)
+
+
 def resolve_command(info: CommandInfo, command: str | None) -> CommandInfo:
     """Return the subcommand of `info` addressed by `command`.
 

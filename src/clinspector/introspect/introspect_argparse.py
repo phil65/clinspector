@@ -1,8 +1,12 @@
 import argparse
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from clinspector.introspect._utils import resolve_command, type_name
+from clinspector.introspect._utils import resolve_command, type_name, usage_width
 from clinspector.models import commandinfo, param
+
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 
 _FLAG_ACTIONS = (
@@ -22,11 +26,17 @@ def _plain_formatter(
     parser: argparse.ArgumentParser,
     formatter_class: type[argparse.HelpFormatter] | None = None,
 ) -> argparse.HelpFormatter:
-    """Return a formatter for `parser` that emits no ANSI color codes.
+    """Return a formatter for `parser` that emits no ANSI color codes, at a fixed width.
 
-    Python 3.14+ colors usage and help on a TTY or with `FORCE_COLOR` set.
+    Python 3.14+ colors usage and help on a TTY or with `FORCE_COLOR` set, and argparse
+    wraps at the terminal width by default (`COLUMNS`).
     """
-    formatter = (formatter_class or parser.formatter_class)(prog=parser.prog)
+    # typeshed's formatter class protocol only declares `prog`
+    cls: Callable[..., argparse.HelpFormatter] = formatter_class or parser.formatter_class
+    try:
+        formatter = cls(prog=parser.prog, width=usage_width())
+    except TypeError:  # a custom formatter class without the `width` argument
+        formatter = cls(prog=parser.prog)
     if callable(set_color := getattr(formatter, "_set_color", None)):
         set_color(False)
     return formatter

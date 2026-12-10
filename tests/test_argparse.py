@@ -125,3 +125,34 @@ def test_deprecated_param():
     assert params["old"].deprecated
     assert params["target"].deprecated
     assert not params["new"].deprecated
+
+
+def _long_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="tool")
+    for i in range(12):
+        parser.add_argument(f"--option-number-{i}", metavar="VALUE")
+    return parser
+
+
+def test_usage_width_does_not_depend_on_terminal(monkeypatch: pytest.MonkeyPatch):
+    usages = []
+    for columns in ("40", "300"):
+        monkeypatch.setenv("COLUMNS", columns)
+        info = get_cmd_info(_long_parser())
+        assert info
+        usages.append(info.usage)
+    assert usages[0] == usages[1]
+    assert max(len(line) for line in usages[0].splitlines()) <= 78  # noqa: PLR2004
+    assert "\n" in usages[0]
+
+
+def test_formatter_class_without_width_argument():
+    class Formatter(argparse.HelpFormatter):
+        def __init__(self, prog: str) -> None:
+            super().__init__(prog)
+
+    parser = argparse.ArgumentParser(prog="tool", formatter_class=Formatter)
+    parser.add_argument("--name")
+    info = get_cmd_info(parser)
+    assert info
+    assert info.usage == "tool [-h] [--name NAME]"

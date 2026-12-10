@@ -3,7 +3,12 @@ from typing import Any
 
 import click
 
-from clinspector.introspect._utils import first_envvar, resolve_command, type_name
+from clinspector.introspect._utils import (
+    first_envvar,
+    resolve_command,
+    type_name,
+    usage_width,
+)
 from clinspector.models import commandinfo, param
 
 
@@ -37,7 +42,11 @@ def parse(
     """
     ctx = click.Context(command, parent=parent)
     subcommands = getattr(command, "commands", {})
-    formatter = ctx.make_formatter()
+    # a fixed width instead of the terminal's (ctx.make_formatter), for reproducible docs
+    formatter = ctx.formatter_class(
+        width=usage_width(ctx.terminal_width, ctx.max_content_width),
+        max_width=ctx.max_content_width,
+    )
     pieces = command.collect_usage_pieces(ctx)
     formatter.write_usage(ctx.command_path, " ".join(pieces), prefix="")
     usage = formatter.getvalue().rstrip("\n")

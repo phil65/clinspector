@@ -108,3 +108,24 @@ def test_deprecated_param(app: typer.Typer) -> None:
     params = {p.name: p for p in get_info(command, "greet").params}
     assert params["loud"].deprecated is True
     assert params["count"].deprecated is False
+
+
+def test_usage_width_does_not_depend_on_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
+    app = typer.Typer()
+
+    @app.command()
+    def cmd(
+        first_long_argument_name: str,
+        second_long_argument_name: str,
+        third_long_argument_name: str,
+        fourth_long_argument_name: str,
+    ) -> None:
+        """Command."""
+
+    usages = []
+    for columns in ("40", "300"):
+        monkeypatch.setenv("COLUMNS", columns)
+        usages.append(get_info(app).usage)
+    assert usages[0] == usages[1]
+    assert max(len(line) for line in usages[0].splitlines()) <= 78  # noqa: PLR2004
+    assert "\n" in usages[0]

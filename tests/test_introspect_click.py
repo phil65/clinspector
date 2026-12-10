@@ -126,3 +126,23 @@ def test_deprecated_param():
     assert params["older"].deprecated is True  # a message counts as deprecated
     assert params["target"].deprecated is True
     assert params["new"].deprecated is False
+
+
+def test_usage_width_does_not_depend_on_terminal(monkeypatch: pytest.MonkeyPatch):
+    @click.command()
+    @click.argument("first_long_argument_name")
+    @click.argument("second_long_argument_name")
+    @click.argument("third_long_argument_name")
+    @click.argument("fourth_long_argument_name")
+    def cmd(**kwargs: str) -> None:
+        """Command."""
+
+    usages = []
+    for columns in ("40", "300"):
+        monkeypatch.setenv("COLUMNS", columns)
+        info = get_cmd_info(cmd)
+        assert info
+        usages.append(info.usage)
+    assert usages[0] == usages[1]
+    assert max(len(line) for line in usages[0].splitlines()) <= 78  # noqa: PLR2004
+    assert "\n" in usages[0]
