@@ -42,6 +42,9 @@ _PARAM_TEMPLATE = """
 {% if param.required %}
 **REQUIRED**
 {% endif %}
+{% if param.deprecated %}
+**DEPRECATED**
+{% endif %}
 {% if param.envvar %}
 Environment variable: {{ param.envvar }}
 {% endif %}

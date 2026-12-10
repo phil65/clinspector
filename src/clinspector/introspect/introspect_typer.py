@@ -51,6 +51,8 @@ def _parse_param(p: _click.Parameter) -> param.Param:
         is_flag=opt.is_flag if opt else False,
         flag_value=bool(getattr(opt, "flag_value", opt.is_flag)) if opt else False,
         count=opt.count if opt else False,
+        # bool or message; typer's bundled click has no parameter deprecation (yet)
+        deprecated=bool(getattr(p, "deprecated", False)),
     )
 
 

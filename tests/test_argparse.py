@@ -112,3 +112,16 @@ def test_help_format_specifiers_are_expanded():
     assert params["plain"].help == "no specifiers"  # formatter_class does not append defaults
     assert info["run"].description.startswith("run ")
     assert "%(" not in info["run"].description
+
+
+def test_deprecated_param():
+    parser = argparse.ArgumentParser(prog="tool")
+    parser.add_argument("--old", deprecated=True)
+    parser.add_argument("--new")
+    parser.add_argument("target", deprecated=True)
+    info = get_cmd_info(parser)
+    assert info
+    params = {p.name: p for p in info.params}
+    assert params["old"].deprecated
+    assert params["target"].deprecated
+    assert not params["new"].deprecated

@@ -152,3 +152,68 @@ def test_cappa_list_default():
     assert first.tag == ["a", "b"]
     first.tag.append("c")
     assert cappa.parse(cls, argv=[]).tag == ["a", "b"]
+
+
+def _deprecated_info() -> CommandInfo:
+    params = [
+        Param(name="old", opts=["--old"], help="Old.", deprecated=True),
+        Param(name="new", opts=["--new"], help="New."),
+    ]
+    return CommandInfo(name="tool", params=params)
+
+
+def _deprecated_params(app: Any) -> dict[str, Param]:
+    info = get_cmd_info(app)
+    assert info
+    return {p.name: p for p in info.params}
+
+
+def test_argparse_deprecated_param(capsys: pytest.CaptureFixture[str]):
+    from clinspector.synthesis.synth_argparse import create_parser
+
+    parser = create_parser(_deprecated_info())
+    params = _deprecated_params(parser)
+    assert params["old"].deprecated
+    assert not params["new"].deprecated
+    parser.parse_args(["--old", "x"])
+    assert "'--old' is deprecated" in capsys.readouterr().err
+
+
+def test_click_deprecated_param():
+    pytest.importorskip("click")
+    from clinspector.synthesis.synth_click import create_group
+
+    params = _deprecated_params(create_group(_deprecated_info()))
+    assert params["old"].deprecated
+    assert params["old"].help == "Old. (DEPRECATED)"
+    assert not params["new"].deprecated
+    # click's label in an introspected help is not added a second time, its message is kept
+    info = CommandInfo(
+        name="tool",
+        params=[
+            Param(name="old", opts=["--old"], help="Old. (DEPRECATED: Use --new.)", deprecated=True)
+        ],
+    )
+    group = create_group(info)
+    assert group.params[0].deprecated == "Use --new."
+    assert _deprecated_params(group)["old"].help == "Old. (DEPRECATED: Use --new.)"
+
+
+def test_click_deprecated_required_param():
+    pytest.importorskip("click")
+    from clinspector.synthesis.synth_click import create_group
+
+    info = CommandInfo(
+        name="tool", params=[Param(name="old", opts=["--old"], required=True, deprecated=True)]
+    )
+    group = create_group(info)  # click rejects required deprecated parameters
+    assert not group.params[0].deprecated
+
+
+def test_cappa_deprecated_param():
+    pytest.importorskip("cappa")
+    from clinspector.synthesis.synth_cappa import create_class
+
+    params = _deprecated_params(create_class(_deprecated_info()))
+    assert params["old"].deprecated
+    assert not params["new"].deprecated

@@ -76,6 +76,7 @@ def _parse_action(action: argparse.Action, formatter: argparse.HelpFormatter) ->
         multiple=isinstance(action, _MULTIPLE_ACTIONS),
         choices=[str(c) for c in action.choices] if action.choices is not None else None,
         type=type_name(action.type),
+        deprecated=bool(getattr(action, "deprecated", False)),  # not in typeshed yet
     )
 
 

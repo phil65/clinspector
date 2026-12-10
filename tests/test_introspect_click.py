@@ -108,3 +108,21 @@ def test_usage_without_root_name():
     assert info
     assert info.usage == "[OPTIONS] COMMAND [ARGS]..."
     assert info["sub"].usage == "sub [OPTIONS]"
+
+
+def test_deprecated_param():
+    @click.command()
+    @click.option("--old", deprecated=True, help="Old.")
+    @click.option("--older", deprecated="Use --new.")
+    @click.option("--new")
+    @click.argument("target", required=False, deprecated=True)
+    def cmd(old: str, older: str, new: str, target: str) -> None:
+        """Command."""
+
+    info = get_cmd_info(cmd)
+    assert info
+    params = {p.name: p for p in info.params}
+    assert params["old"].deprecated is True
+    assert params["older"].deprecated is True  # a message counts as deprecated
+    assert params["target"].deprecated is True
+    assert params["new"].deprecated is False

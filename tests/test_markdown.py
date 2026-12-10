@@ -88,3 +88,17 @@ def test_get_cmd_markdown_required_multiple_envvar():
     assert "Environment variable: APP_TAG" in tag_section
     assert "**Multiple values allowed.**" in tag_section
     assert "**Default:**" not in tag_section
+
+
+def test_get_cmd_markdown_deprecated_param():
+    @click.command()
+    @click.option("--old", deprecated=True, help="Old option.")
+    @click.option("--new", help="New option.")
+    def cmd(old: str, new: str) -> None:
+        """Command."""
+
+    text = get_cmd_markdown(cmd)
+    old_section = text.split("### `--old`")[1].split("###")[0]
+    new_section = text.split("### `--new`")[1].split("###")[0]
+    assert "**DEPRECATED**" in old_section
+    assert "**DEPRECATED**" not in new_section

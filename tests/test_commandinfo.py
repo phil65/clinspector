@@ -9,6 +9,7 @@ def _info() -> CommandInfo:
         Param(name="color", opts=["--color"], secondary_opts=["--no-color"], is_flag=True),
         Param(name="dry_run", opts=["--dry-run"], is_flag=True),
         Param(name="mode", opts=["--mode"]),
+        Param(name="old", opts=["--old"], deprecated=True),
     ]
     sub = CommandInfo(name="build", params=params)
     return CommandInfo(name="tool", subcommands={"build": sub})
@@ -55,6 +56,14 @@ def test_to_dict_roundtrip():
     assert restored == info  # callbacks and parent links are not compared
     assert restored["build"].full_command == "tool build"
     assert restored["build"].params[1].multiple
+    assert restored["build"].params[-1].deprecated
+
+
+def test_param_from_dict_without_deprecated():
+    data = Param(name="x", opts=["--x"], deprecated=True).to_dict()
+    assert data["deprecated"] is True
+    del data["deprecated"]  # dicts written before the field existed
+    assert Param.from_dict(data).deprecated is False
 
 
 def test_walk():

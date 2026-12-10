@@ -59,6 +59,8 @@ def _create_field(param: Param) -> tuple[str, Any, Any]:
         arg_kwargs["long"] = longs or False
     if param.count:
         arg_kwargs["count"] = True
+    if param.deprecated:
+        arg_kwargs["deprecated"] = True
     if param.envvar:
         arg_kwargs["default"] = cappa.Env(param.envvar)
     annotation = _annotation(param)

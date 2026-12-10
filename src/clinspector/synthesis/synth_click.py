@@ -1,5 +1,6 @@
 """Module for generating Click CLI implementations from CommandInfo objects."""
 
+import re
 from typing import TYPE_CHECKING, Any
 
 from clinspector.synthesis import is_help_param
@@ -18,6 +19,25 @@ if TYPE_CHECKING:
     from clinspector.models.param import Param
 
 
+# The label click appends to the help of a deprecated parameter.
+_DEPRECATED_LABEL = re.compile(r"\s*\(DEPRECATED(?::\s*(?P<msg>.*))?\)\Z", re.DOTALL)
+
+
+def _deprecation(param_info: Param) -> tuple[str | None, bool | str]:
+    """Return the help text and click's `deprecated` value for a parameter.
+
+    Introspected click parameters carry click's deprecation label in their help;
+    it is moved back into `deprecated` (with its message) so it is not shown twice.
+    Click rejects deprecated parameters that are required: those stay undeprecated.
+    """
+    help_text = param_info.help
+    if not param_info.deprecated or param_info.required:
+        return help_text, False
+    if help_text and (match := _DEPRECATED_LABEL.search(help_text)):
+        return help_text[: match.start()] or None, match["msg"] or True
+    return help_text, True
+
+
 def _create_param(param_info: Param) -> click.Parameter:
     """Convert a Param object to a Click Parameter."""
     import click
@@ -27,13 +47,16 @@ def _create_param(param_info: Param) -> click.Parameter:
         kwargs["type"] = click.Choice(param_info.choices)
     if param_info.metavar:
         kwargs["metavar"] = param_info.metavar
+    help_text, deprecated = _deprecation(param_info)
+    if deprecated:
+        kwargs["deprecated"] = deprecated
 
     if param_info.opts:  # It's an option
         decls = list(param_info.opts)
         if param_info.secondary_opts:
             decls = [f"{decls[0]}/{param_info.secondary_opts[0]}", *decls[1:]]
         kwargs.update(
-            help=param_info.help,
+            help=help_text,
             required=param_info.required,
             hidden=param_info.hidden,
             multiple=param_info.multiple,

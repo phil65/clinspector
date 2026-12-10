@@ -49,6 +49,8 @@ class Param:
     """How value is represented in the help page."""
     choices: list[str] | None = None
     """List of valid choices for this parameter."""
+    deprecated: bool = False
+    """Whether this parameter is deprecated."""
 
     @property
     def opt_str(self) -> str:

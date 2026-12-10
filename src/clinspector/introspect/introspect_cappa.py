@@ -68,6 +68,7 @@ def _get_param_from_arg(arg: Arg[Any]) -> param.Param:
         type=annotation_type_name(getattr(arg.type_view, "annotation", None)),
         metavar=metavar if metavar != field_name else None,
         hidden=bool(arg.hidden),
+        deprecated=bool(arg.deprecated),
         param_type_name="option" if opts else "argument",
     )
 

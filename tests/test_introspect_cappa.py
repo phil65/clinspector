@@ -65,3 +65,19 @@ def test_subcommand_params():
     assert params["tags"].type == "str"
     assert params["token"].envvar == "TOKEN"
     assert params["verbose"].count
+
+
+def test_deprecated_param():
+    @cappa.command(name="dep")
+    @dataclass
+    class Dep:
+        old: Annotated[str | None, cappa.Arg(long=True, deprecated=True)] = None
+        older: Annotated[str | None, cappa.Arg(long=True, deprecated="Use --new.")] = None
+        new: Annotated[str | None, cappa.Arg(long=True)] = None
+
+    info = get_cmd_info(Dep)
+    assert info
+    params = {p.name: p for p in info.params}
+    assert params["old"].deprecated is True
+    assert params["older"].deprecated is True
+    assert params["new"].deprecated is False

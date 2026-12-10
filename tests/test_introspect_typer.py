@@ -97,3 +97,14 @@ def test_get_cmd_info_accepts_command_built_by_typer(app: typer.Typer) -> None:
     assert info is not None
     assert info == get_cmd_info(app)
     assert get_cmd_info(get_command(app), command="greet") == get_cmd_info(app, command="greet")
+
+
+def test_deprecated_param(app: typer.Typer) -> None:
+    # typer's bundled click has no parameter deprecation yet; click's attribute is read
+    command = typer.main.get_command(app)
+    greet = command.commands["greet"]
+    loud = next(p for p in greet.params if p.name == "loud")
+    loud.deprecated = "Whisper instead."
+    params = {p.name: p for p in get_info(command, "greet").params}
+    assert params["loud"].deprecated is True
+    assert params["count"].deprecated is False

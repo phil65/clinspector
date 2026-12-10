@@ -21,6 +21,7 @@ def _parse_param(p: click.Parameter) -> param.Param:
     dct["expose_value"] = p.expose_value
     dct["type"] = type_name(p.type)
     dct.setdefault("hidden", getattr(p, "hidden", False))
+    dct["deprecated"] = bool(getattr(p, "deprecated", False))  # bool or message
     return param.Param(**dct)
 
 
