@@ -33,15 +33,20 @@ def _annotation(param: Param) -> Any:
 def _default(param: Param) -> Any:
     if param.required:
         return dataclasses.MISSING
-    if param.default is not None:
-        return list(param.default) if isinstance(param.default, tuple) else param.default
-    if param.count:
-        return 0
-    if param.is_flag:
-        return False
-    if param.multiple or param.nargs == -1:
-        return dataclasses.field(default_factory=list)
-    return None
+    default = param.default
+    if default is None:
+        if param.count:
+            return 0
+        if param.is_flag:
+            return False
+        if not (param.multiple or param.nargs == -1):
+            return None
+        default = []
+    if isinstance(default, list | tuple | set | dict):
+        # dataclasses reject mutable defaults; copy the value for every instance
+        factory = dict if isinstance(default, dict) else list
+        return dataclasses.field(default_factory=functools.partial(factory, default))
+    return default
 
 
 def _create_field(param: Param) -> tuple[str, Any, Any]:

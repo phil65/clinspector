@@ -120,3 +120,35 @@ def test_cappa():
     cls = create_class(_info(), handler=handler)
     cappa.invoke(cls, argv=["build", "x", "-t", "a", "--dry-run"])
     assert calls == [("build", BUILD_VALUES)]
+
+
+def test_argparse_percent_in_help():
+    from clinspector.synthesis.synth_argparse import create_parser
+
+    info = CommandInfo(
+        name="tool",
+        params=[Param(name="cpu", opts=["--cpu"], help="use 50% of the cpu")],
+        subcommands={"run": CommandInfo(name="run", description="run at 100%")},
+    )
+    parser = create_parser(info)  # argparse rejects a bare "%" in help strings
+    assert "use 50% of the cpu" in parser.format_help()
+    assert "run at 100%" in parser.format_help()
+    roundtrip = get_cmd_info(parser)
+    assert roundtrip
+    assert roundtrip.params[1].help == "use 50% of the cpu"
+    assert roundtrip["run"].description == "run at 100%"
+
+
+def test_cappa_list_default():
+    cappa = pytest.importorskip("cappa")
+    from clinspector.synthesis.synth_cappa import create_class
+
+    info = CommandInfo(
+        name="tool",
+        params=[Param(name="tag", opts=["--tag"], multiple=True, default=("a", "b"))],
+    )
+    cls = create_class(info)  # dataclasses reject a list as a plain default
+    first = cappa.parse(cls, argv=[])
+    assert first.tag == ["a", "b"]
+    first.tag.append("c")
+    assert cappa.parse(cls, argv=[]).tag == ["a", "b"]

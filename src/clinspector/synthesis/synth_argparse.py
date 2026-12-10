@@ -11,6 +11,11 @@ if TYPE_CHECKING:
     from clinspector.models.param import Param
 
 
+def _help(text: str | None) -> str | None:
+    """Escape `%` for argparse, which treats help strings as format strings."""
+    return text.replace("%", "%%") if text else text
+
+
 def _add_param(parser: argparse.ArgumentParser, param: Param) -> None:
     """Add a parameter to an ArgumentParser instance.
 
@@ -21,7 +26,7 @@ def _add_param(parser: argparse.ArgumentParser, param: Param) -> None:
     if is_help_param(param):
         return
     kwargs: dict[str, Any] = {
-        "help": argparse.SUPPRESS if param.hidden else param.help,
+        "help": argparse.SUPPRESS if param.hidden else _help(param.help),
         "default": param.default,
     }
     if param.choices:
@@ -67,7 +72,7 @@ def _populate(parser: argparse.ArgumentParser, cmd_info: CommandInfo, depth: int
     for name, subcmd in cmd_info.subcommands.items():
         subparser = subparsers.add_parser(
             name,
-            help=argparse.SUPPRESS if subcmd.hidden else subcmd.description,
+            help=argparse.SUPPRESS if subcmd.hidden else _help(subcmd.description),
             description=subcmd.description,
             epilog=subcmd.epilog,
         )
