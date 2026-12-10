@@ -52,16 +52,16 @@ all = ["clinspector[cappa,cleo,click,cyclopts,man-pages,markdown,tldr,typer]"]
 cappa = ["cappa>=0.33.0"]
 cleo = ["cleo>=2.1.0"]
 click = ["click>=8.5.1"]
-cyclopts = ["cyclopts>=5.5.2"]
-man-pages = ["anyenv[httpx2]>=3.0.0"]
-markdown = ["minijinja>=2.0"]
+cyclopts = ["cyclopts>=5.7.3"]
+man-pages = ["anyenv[httpx2]>=3.1.1"]
+markdown = ["minijinja>=3.1.0"]
 tldr = ["tldr>=3.4.4"]
-typer = ["typer>=0.29.2"]
+typer = ["typer>=0.29.3"]
 
 [dependency-groups]
 dev = [
   # Only add below (Copier)
-  "cyclopts>=5.5.2",
+  "cyclopts>=5.7.3",
   "deptry",
   "devtools",
   "pyreadline3",
