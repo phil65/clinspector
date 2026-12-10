@@ -1,5 +1,7 @@
 """Offline tests for the help provider page parsers."""
 
+import pytest
+
 from clinspector.help_providers.tldr_pages import TldrProvider
 
 
@@ -129,3 +131,38 @@ async def test_man_get_command_help_caches_page(monkeypatch, tmp_path):
     assert requests == 1
     assert first == second
     assert first.name == "ls"
+
+
+@pytest.fixture
+def fake_tldr(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[bytes]]:
+    """Replace the network-bound tldr functions; returns the pages per platform."""
+    tldr = pytest.importorskip("tldr")
+    pages: dict[str, list[bytes]] = {}
+
+    def get_page(command: str, platform: str, remote: str, language: str) -> list[bytes]:
+        if platform not in pages:
+            raise ValueError(platform)  # tldr raises for missing pages
+        return pages[platform]
+
+    monkeypatch.setattr(tldr, "update_cache", lambda: None)
+    monkeypatch.setattr(tldr, "get_page_for_platform", get_page)
+    monkeypatch.setattr(tldr, "get_commands", lambda: ["tar", "git", "git-commit (de)"])
+    return pages
+
+
+async def test_tldr_get_command_help_falls_back_to_other_platforms(fake_tldr):
+    fake_tldr["linux"] = TLDR_PAGE.splitlines()
+    help_info = await TldrProvider().get_command_help("tar")
+    assert help_info.name == "tar"
+    assert help_info.platform == "linux"
+
+
+async def test_tldr_get_command_help_missing_page(fake_tldr):
+    with pytest.raises(ValueError, match="No help found"):
+        await TldrProvider().get_command_help("tar")
+
+
+async def test_tldr_list_and_search(fake_tldr):
+    provider = TldrProvider()
+    assert await provider.list_commands() == ["tar", "git", "git-commit"]
+    assert await provider.search_commands("GIT") == ["git", "git-commit"]

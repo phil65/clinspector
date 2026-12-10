@@ -65,3 +65,21 @@ def test_param_from_dict_ignores_unknown_keys():
     param = Param.from_dict({"name": "x", "opts": ["--x"], "unknown": 1})
     assert param.name == "x"
     assert param.is_option
+
+
+def test_execute_callback():
+    import pytest
+
+    info = CommandInfo(name="tool", callback=lambda x: x * 2)
+    assert info.execute_callback(x=2) == 4  # noqa: PLR2004
+    with pytest.raises(ValueError, match="has no callback"):
+        CommandInfo(name="tool").execute_callback()
+
+
+def test_execute_cli():
+    import sys
+
+    info = CommandInfo(name=sys.executable, params=[Param(name="code", opts=["-c"])])
+    result = info.execute_cli({"code": "print('hi')"}, capture_output=True)
+    assert result.returncode == 0
+    assert result.stdout.strip() == "hi"

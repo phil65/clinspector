@@ -1,6 +1,7 @@
 import enum
 import pathlib
 import sys
+import typing
 
 import pytest
 
@@ -158,3 +159,114 @@ def test_export_from_help_parses_opaque_argparse_script(tmp_path: pathlib.Path):
     build_cmd = manifest["command"]["subcommands"]["build"]
     assert build_cmd["dispatch"] == {"mode": "passthrough", "reason": "parsed from --help"}
     assert any("--release" in p["opts"] for p in build_cmd["params"])
+
+
+_APP_MODULE = """
+import click
+
+
+@click.command()
+@click.option("--name", default="x")
+def cli(name):
+    '''Say hello.'''
+
+
+def main():
+    cli()
+"""
+
+
+@pytest.fixture
+def app_module(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> pathlib.Path:
+    pytest.importorskip("click")
+    path = tmp_path / "clap_test_app.py"
+    path.write_text(_APP_MODULE, encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.delitem(sys.modules, "clap_test_app", raising=False)
+    return path
+
+
+def test_export_entrypoint_with_app_spec(app_module: pathlib.Path):
+    from clinspector.synthesis.synth_clap import export_entrypoint
+
+    manifest = export_entrypoint("clap-test-no-such-script", app_spec="clap_test_app:cli")
+    assert manifest["name"] == "clap-test-no-such-script"
+    assert manifest["entrypoint"] == {"module": "clap_test_app", "attr": "cli"}
+    assert [w["path"] for w in manifest["watched_files"]] == [str(app_module.resolve())]
+    assert manifest["command"]["description"] == "Say hello."
+    assert [p["name"] for p in manifest["command"]["params"]] == ["name"]
+
+
+def test_export_entrypoint_errors():
+    from clinspector.synthesis.synth_clap import export_entrypoint
+
+    with pytest.raises(LookupError, match="No console_scripts entry point"):
+        export_entrypoint("clap-test-no-such-script")
+    with pytest.raises(LookupError, match="--from-help"):
+        export_entrypoint("clap-test-no-such-script", from_help=True)
+    with pytest.raises(ValueError, match="module:attr"):
+        export_entrypoint("clap-test-no-such-script", app_spec="no_colon")
+
+
+def test_discover_cli_object(app_module: pathlib.Path):
+    import importlib
+
+    from clinspector.synthesis.synth_clap import _discover_cli_object
+
+    module = importlib.import_module("clap_test_app")
+    # `main()` wraps the click command: found via the names its code references
+    assert _discover_cli_object(module.main, module) is module.cli
+    assert _discover_cli_object(module.cli, module) is module.cli
+    assert _discover_cli_object(object(), sys) is None
+
+
+def test_cli_main_writes_manifest(app_module: pathlib.Path, tmp_path: pathlib.Path):
+    import json
+
+    from clinspector.synthesis.synth_clap import _cli_main
+
+    out = tmp_path / "out" / "manifest.json"
+    args = ["clap-test-no-such-script", "--app", "clap_test_app:cli", "--no-direct", "-o", str(out)]
+    assert _cli_main(args) == 0
+    manifest = json.loads(out.read_text(encoding="utf-8"))
+    assert manifest["schema_version"] == SCHEMA_VERSION
+    assert manifest["command"]["dispatch"] == {
+        "mode": "passthrough",
+        "reason": "disabled via --no-direct",
+    }
+
+
+def test_json_safe_defaults():
+    from clinspector.synthesis.synth_clap import _json_safe
+
+    assert _json_safe(pathlib.PurePosixPath("a/b")) == "a/b"
+    assert _json_safe(_Color.BLUE) == "blue"
+    assert _json_safe(("a", pathlib.PurePosixPath("b"), 1)) == ["a", "b", 1]
+    assert _json_safe(object()) is None
+
+
+Context = type("Context", (), {})  # named like click's / typer's Context
+
+
+@pytest.mark.parametrize(
+    ("annotation", "expected"),
+    [
+        (str, "raw"),
+        (int | None, "raw"),
+        (list[int], "raw"),
+        (list, None),  # bare containers: passthrough
+        (typing.Literal["a", "b"], "raw"),
+        (typing.Annotated[int, "meta"], "raw"),
+        (pathlib.Path, "path"),
+        (pathlib.Path | None, "path"),
+        (list[pathlib.Path], "list:path"),
+        (_Color, f"enum:{__name__}:_Color"),
+        (list[Context], None),
+        (Context, None),
+        (dict[str, int], None),
+    ],
+)
+def test_coercion_for_annotation(annotation: object, expected: str | None):
+    from clinspector.synthesis.synth_clap import _coercion_for_annotation
+
+    assert _coercion_for_annotation(annotation) == expected
