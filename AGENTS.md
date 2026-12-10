@@ -28,7 +28,7 @@ Its main consumer is mknodes (CLI documentation nodes), so treat the public API
     `get_info(instance, command=None)` plus a recursive `parse`. Subcommand lookup goes
     through `introspect/_utils.resolve_command` (dot paths, falls back to the root: mknodes
     passes the program name as `command`).
-  - `markdown.py`: `get_cmd_markdown()` renders a command via Jinja2 (`markdown` extra).
+  - `markdown.py`: `get_cmd_markdown()` renders a command via MiniJinja (`markdown` extra).
   - `help_text.py`: `parse_help_text()`, a heuristic parser of raw `--help` output into
     `CommandInfo` (stdlib only); fixtures in `tests/resources/`.
 - `src/clinspector/synthesis/`: model → framework (`synth_click.create_group`,
@@ -36,6 +36,9 @@ Its main consumer is mknodes (CLI documentation nodes), so treat the public API
   `synth_cappa.create_class`). Not exported from the package root. Help options are
   skipped (`synthesis.is_help_param`) since every framework adds its own. All generators
   except argparse take an optional `handler(command_info, values)` (`synthesis.Handler`).
+  `synth_clap.py` exports JSON manifests for clapshim (`export_manifest`,
+  `export_from_help`, `export_entrypoint`, CLI `python -m clinspector.synthesis.synth_clap`);
+  clapshim depends on its schema (`SCHEMA_VERSION`).
 - `src/clinspector/help_providers/`: external help sources. `base.py` defines the
   `HelpProvider` protocol and `CommandHelp`/`Example`; `tldr_pages.py` (`tldr` extra)
   and `man_pages.py` (fetches via `anyenv`, `man-pages` extra) implement it. All async.
@@ -56,9 +59,9 @@ Its main consumer is mknodes (CLI documentation nodes), so treat the public API
 ## Commands
 
 ```bash
-uv sync --all-extras                 # setup (CI: --no-group docs --no-group lint)
-uv run pytest                        # tests (duty: `test`)
-uvx ruff check . && uvx ruff format --check .
+uv sync --all-extras                 # setup (CI: --all-extras --no-group docs)
+uv run pytest                        # tests (duty: `test`); CI: pytest -n auto (xdist)
+uv run ruff check . && uv run ruff format --check .   # ruff / ty are pinned in the lint group
 uv run ty check                      # type check; checks src/ only ([tool.ty.src])
 uv run deptry src                    # dependency hygiene
 uv run mknodes build                 # docs (duty: `build`); serve: uv run mknodes serve
@@ -66,7 +69,8 @@ uv build
 uvx duty lint                        # ruff fix + format + ty (duties.py; duty is not a dependency)
 ```
 
-Pre-commit hooks (prek) run ruff, ty, tombi format and pytest on commit.
+Pre-commit hooks (prek) run ruff, ty and tombi format on commit and pytest on push
+(`prek install` sets up the pre-commit, commit-msg and pre-push hooks).
 Releases: `uvx duty version <bump>` bumps, commits and tags; the tag triggers the
 PyPI release job in `.github/workflows/build.yml`.
 
@@ -93,7 +97,10 @@ PyPI release job in `.github/workflows/build.yml`.
 - The package has no required dependencies. Frameworks and features live in extras
   (`typer`, `click`, `cleo`, `cappa`, `cyclopts`, `markdown`, `tldr`, `man-pages`);
   `all` pulls in every extra.
-- CI tests Python 3.13-3.15 on Linux/macOS/Windows; 3.15 is allowed to fail.
+- CI tests Python 3.14 and 3.15 on Linux/macOS/Windows (pushes run a reduced matrix);
+  3.16 (pre-release) and 3.14t (free-threaded) are allowed to fail.
+- Python 3.14+ colors argparse output on a TTY or with `FORCE_COLOR` (CI sets it):
+  `introspect_argparse.py` formats usage with color turned off; keep it that way.
 - The docs site is the mknodes default site: README.md is the index page, the
   rest (API, CLI, dev pages) is generated. `docs/` is empty on purpose.
 - `help_providers` hit the network (tldr pages, man page sites).

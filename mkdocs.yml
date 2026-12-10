@@ -1,5 +1,5 @@
 site_name: "CLInspector"
-site_description: "A library to parse CLI output into structured data."
+site_description: "Introspect Python CLI apps (Typer, Click, Cleo, Cappa, Cyclopts, argparse) into structured data."
 repo_url: "https://github.com/phil65/clinspector/"
 site_url: https://phil65.github.io/clinspector/
 site_author: "Philipp Temminghoff"
