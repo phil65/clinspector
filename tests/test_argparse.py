@@ -1,6 +1,11 @@
 import argparse
+from typing import TYPE_CHECKING
 
 from clinspector import get_cmd_info
+
+
+if TYPE_CHECKING:
+    import pytest
 
 
 def test_parsing_argumentparser(example_argparser: argparse.ArgumentParser):
@@ -72,3 +77,38 @@ def test_command_lookup():
     assert get_cmd_info(parser, "build.deep").name == "deep"  # type: ignore[union-attr]
     assert get_cmd_info(parser, "tool").name == "tool"  # type: ignore[union-attr]
     assert get_cmd_info(parser, "missing").name == "tool"  # type: ignore[union-attr]
+
+
+def test_usage_has_no_color_codes(monkeypatch: pytest.MonkeyPatch):
+    # Python 3.14+ colors argparse output on a TTY or with FORCE_COLOR
+    monkeypatch.setenv("FORCE_COLOR", "1")
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    info = get_cmd_info(_parser_with_subcommands())
+    assert info
+    assert info.usage.startswith("tool [-h]")
+    assert "\x1b" not in info.usage
+    assert info["build"].usage.startswith("tool build [-h]")
+
+
+def test_help_format_specifiers_are_expanded():
+    parser = argparse.ArgumentParser(
+        prog="tool",
+        description="%(prog)s does things",
+        epilog="See %(prog)s --help",
+        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
+    )
+    parser.add_argument("--size", type=int, default=3, help="size (default: %(default)s), 100%%")
+    parser.add_argument("--mode", choices=["a", "b"], help="one of %(choices)s")
+    parser.add_argument("--plain", help="no specifiers")
+    sub = parser.add_subparsers()
+    sub.add_parser("run", help="run %(prog)s")
+    info = get_cmd_info(parser)
+    assert info
+    assert info.description == "tool does things"
+    assert info.epilog == "See tool --help"
+    params = {p.name: p for p in info.params}
+    assert params["size"].help == "size (default: 3), 100%"
+    assert params["mode"].help == "one of a, b"
+    assert params["plain"].help == "no specifiers"  # formatter_class does not append defaults
+    assert info["run"].description.startswith("run ")
+    assert "%(" not in info["run"].description
