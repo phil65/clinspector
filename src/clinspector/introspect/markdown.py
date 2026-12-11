@@ -26,9 +26,17 @@ def _get_jinja_env() -> Environment:
         trim_blocks=True,
         lstrip_blocks=True,
     )
+    env.add_filter("default_text", _default_text)
     env.add_template("param", _PARAM_TEMPLATE)
     env.add_template("command", _COMMAND_TEMPLATE)
     return env
+
+
+def _default_text(value: Any) -> str:
+    """Return a default value for the docs: callables (computed defaults) as `(dynamic)`."""
+    if callable(value) and not isinstance(value, type):
+        return "(dynamic)"
+    return str(value)
 
 
 # Template definitions
@@ -56,7 +64,7 @@ Environment variable: {{ param.envvar }}
 
 {% endif %}
 {% if param.default is not none and param.default not in ([], "") %}
-**Default:** {{ param.default }}
+**Default:** {{ param.default | default_text }}
 
 {% endif %}
 {% if param.choices %}

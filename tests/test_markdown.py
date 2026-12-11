@@ -113,3 +113,16 @@ def test_get_cmd_markdown_param_details_are_separate_paragraphs():
     text = get_cmd_markdown(cmd)
     lines = ["Environment variable: FORCE", "**Default:** False", "**Flag**", "Force it."]
     assert "\n\n".join(lines) in text
+
+
+def test_get_cmd_markdown_dynamic_default():
+    """A callable default shows as `(dynamic)` (like click's help), not as its repr."""
+
+    @click.command()
+    @click.option("--now", default=lambda: "today", help="Date.")
+    def cmd(now: str) -> None:
+        """Command."""
+
+    text = get_cmd_markdown(cmd)
+    assert "**Default:** (dynamic)" in text
+    assert "<function" not in text
