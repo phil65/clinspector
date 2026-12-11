@@ -1,4 +1,5 @@
-from typing import TYPE_CHECKING
+import enum
+from typing import TYPE_CHECKING, Any
 
 from typer import _click
 from typer.core import TyperArgument, TyperOption
@@ -16,6 +17,11 @@ from clinspector.models import commandinfo, param
 
 if TYPE_CHECKING:
     import typer
+
+
+def _choice_str(choice: Any) -> str:
+    """Return a choice as typer accepts it (and lists it in `--help`): enum members by value."""
+    return str(choice.value) if isinstance(choice, enum.Enum) else str(choice)
 
 
 def _parse_param(p: _click.Parameter) -> param.Param:
@@ -47,7 +53,7 @@ def _parse_param(p: _click.Parameter) -> param.Param:
         is_eager=p.is_eager,
         expose_value=p.expose_value,
         metavar=p.metavar,
-        choices=[str(c) for c in choices] if choices is not None else None,
+        choices=[_choice_str(c) for c in choices] if choices is not None else None,
         prompt=opt.prompt if opt else None,
         is_flag=opt.is_flag if opt else False,
         flag_value=bool(getattr(opt, "flag_value", opt.is_flag)) if opt else False,

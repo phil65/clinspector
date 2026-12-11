@@ -1,4 +1,5 @@
 import dataclasses
+import enum
 from typing import Any
 
 import click
@@ -20,7 +21,12 @@ def _parse_param(p: click.Parameter) -> param.Param:
     dct: dict[str, Any] = {k: v for k, v in p.to_info_dict().items() if k in _PARAM_FIELDS}
     choices = getattr(p.type, "choices", None)
     dct["envvar"] = first_envvar(p.envvar)
-    dct["choices"] = [str(c) for c in choices] if choices is not None else None
+    # click accepts (and lists in `--help`) the names of enum members
+    dct["choices"] = (
+        [c.name if isinstance(c, enum.Enum) else str(c) for c in choices]
+        if choices is not None
+        else None
+    )
     dct["metavar"] = p.metavar
     dct["is_eager"] = p.is_eager
     dct["expose_value"] = p.expose_value

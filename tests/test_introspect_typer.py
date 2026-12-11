@@ -136,3 +136,25 @@ def test_flag_value_of_non_flag_options_is_false(app: typer.Typer) -> None:
     assert params["count"].flag_value is False
     assert params["name"].flag_value is False
     assert params["loud"].flag_value is True
+
+
+def test_enum_choices_are_the_values_typer_accepts() -> None:
+    import enum
+
+    class Color(enum.StrEnum):
+        RED = "red"
+        BLUE = "blue"
+
+    class Size(enum.Enum):
+        SMALL = 1
+        LARGE = 2
+
+    enum_app = typer.Typer()
+
+    @enum_app.command()
+    def paint(color: Color = Color.RED, size: Size = Size.SMALL) -> None:
+        """Paint."""
+
+    params = {p.name: p for p in get_info(enum_app).params}
+    assert params["color"].choices == ["red", "blue"]  # as in `--help`: <red|blue>
+    assert params["size"].choices == ["1", "2"]

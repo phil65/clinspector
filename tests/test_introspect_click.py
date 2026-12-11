@@ -162,3 +162,20 @@ def test_flag_value_of_non_flag_options_is_false():
     assert params["name"].flag_value is False
     assert params["target"].flag_value is False
     assert params["force"].flag_value is True
+
+
+def test_enum_choices_are_the_names_click_accepts():
+    import enum
+
+    class Color(enum.Enum):
+        RED = "r"
+        BLUE = "b"
+
+    @click.command()
+    @click.option("--color", type=click.Choice(Color), default=Color.RED)
+    def cmd(color: Color) -> None:
+        """Command."""
+
+    info = get_cmd_info(cmd)
+    assert info
+    assert info.params[0].choices == ["RED", "BLUE"]  # as in `--help`: [RED|BLUE]
