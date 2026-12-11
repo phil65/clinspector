@@ -135,3 +135,50 @@ def test_real_click_help():
     assert name.opts == ["-n", "--name"]
     assert name.metavar == "TEXT"
     assert name.type == "str"
+
+
+CLAP_HELP = """\
+A fast tool
+
+Usage: tool [OPTIONS] <COMMAND>
+
+Commands:
+  run   Run a command
+
+Cache options:
+  -n, --no-cache               Avoid the cache
+      --cache-dir <CACHE_DIR>  Path to the cache directory
+
+Global options:
+  -q, --quiet...
+          Use quiet output
+      --color <COLOR_CHOICE>
+          Control the use of color in output
+      --offline
+          Disable network access
+  -h, --help
+          Display the concise help for this command
+"""
+
+
+def test_long_only_options_indented_below_short_ones():
+    """Clap / GNU indent options without short flag deeper: they are options, too."""
+    info = parse_help_text(CLAP_HELP)
+    params = {p.name: p for p in info.params}
+    assert list(params) == ["no_cache", "cache_dir", "quiet", "color", "offline", "help"]
+    assert params["cache_dir"].metavar == "CACHE_DIR"
+    assert params["cache_dir"].help == "Path to the cache directory"
+    assert params["color"].help == "Control the use of color in output"
+    assert params["quiet"].opts == ["-q", "--quiet"]  # `...`: may be repeated
+    assert params["quiet"].multiple
+    assert list(info.subcommands) == ["run"]
+
+
+def test_dash_list_in_option_help_is_no_option():
+    text = (
+        "Usage: tool [OPTIONS]\n\nOptions:\n"
+        "  --mode <MODE>\n          Modes:\n          - fast\n          - slow\n"
+    )
+    params = parse_help_text(text).params
+    assert [p.name for p in params] == ["mode"]
+    assert params[0].help == "Modes: - fast - slow"

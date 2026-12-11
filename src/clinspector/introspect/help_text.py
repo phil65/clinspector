@@ -19,6 +19,7 @@ _SECTION_RE = re.compile(r"^(?P<title>[A-Za-z][\w ()/-]*):\s*$")
 _ENTRY_RE = re.compile(r"^(?P<indent>\s+)(?P<term>\S(?:.*?\S)?)(?:\s{2,}(?P<help>\S.*))?$")
 _CHOICES_RE = re.compile(r"^[\[{](?P<choices>[^\]}]+[|,][^\]}]+)[\]}]$")
 _TOKEN_RE = re.compile(r"\{[^}]*\}|\[[^\]]*\]|<[^>]*>|[^\s,]+")
+_OPTION_RE = re.compile(r"--?[\w?#]")  # `-x`, `--long` (not a `- item` of a help text)
 _DEFAULT_RE = re.compile(r"\[default:\s*(?P<default>[^\]]*)\]", re.IGNORECASE)
 _TYPE_HINTS = {
     "int": ("int", "number", "count", "num"),
@@ -48,15 +49,24 @@ def _section_kind(title: str) -> str | None:
     return None
 
 
-def _parse_entries(lines: list[str]) -> list[_Entry]:
-    """Group indented lines into term/help entries (with nested entries for argparse)."""
+def _parse_entries(lines: list[str], *, options: bool = False) -> list[_Entry]:
+    """Group indented lines into term/help entries (with nested entries for argparse).
+
+    In option sections every line starting with `-` is an entry (clap / GNU indent
+    options without a short flag deeper), other deeper lines continue the help text.
+    """
     entries: list[_Entry] = []
     for line in lines:
         if not (match := _ENTRY_RE.match(line)):
             continue
         indent = len(match["indent"])
         term, help_text = match["term"], match["help"] or ""
-        if entries:
+        if options:
+            if entries and not _OPTION_RE.match(term) and indent > entries[-1].indent:
+                last = entries[-1]
+                last.help = " ".join(t for t in (last.help, term, help_text) if t)
+                continue
+        elif entries:
             last = entries[-1].children[-1] if entries[-1].children else entries[-1]
             # deeply indented line without own term column: continuation of the help text
             if indent > entries[-1].indent + 4 and not help_text and not term.startswith("-"):
@@ -87,9 +97,12 @@ def _parse_option(entry: _Entry) -> Param | None:
     choices = None
     tokens = _TOKEN_RE.findall(entry.term)
     rest: list[str] = []
+    multiple = False
     for index, token in enumerate(tokens):
         if token.startswith("-"):
             opt, _, value = token.partition("=")
+            if opt.endswith("..."):  # clap: may be given several times
+                opt, multiple = opt.removesuffix("..."), True
             if opt not in opts:
                 opts.append(opt)
             if value:
@@ -116,6 +129,7 @@ def _parse_option(entry: _Entry) -> Param | None:
         metavar=metavar,
         choices=choices,
         is_flag=not takes_value,
+        multiple=multiple,
         type=("choice" if choices else _guess_type(metavar or "")) if takes_value else "bool",
     )
 
@@ -202,7 +216,7 @@ def parse_help_text(text: str) -> CommandInfo:
             subcommands[name] = CommandInfo(name=name, description=help_text)
 
     for kind, section_lines in sections:
-        entries = _parse_entries(section_lines)
+        entries = _parse_entries(section_lines, options=kind == "options")
         for entry in entries:
             if kind == "options":
                 if param := _parse_option(entry):
