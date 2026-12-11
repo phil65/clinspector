@@ -110,6 +110,11 @@ If no such subcommand exists, the root command is returned. `get_cmd_info` retur
 - `required`, `is_flag`, `multiple`, `nargs`, `choices`, `metavar`
 - `envvar`, `hidden`, `param_type_name` (`"option"` or `"argument"`)
 - `type`: normalized type name (`"str"`, `"int"`, `"bool"`, `"path"`, `"choice"`, ...)
+- `case_sensitive`: whether `choices` match case-sensitively
+- `min_value`, `max_value`, `min_open`, `max_open`, `clamp`: numeric range limits (click
+  `IntRange` / `FloatRange`, typer `min` / `max`, cyclopts `validators.Number`, argparse
+  `choices=range(a, b)`)
+- `flag_value`: the value a flag stores when given (`True` for plain flags)
 
 ## More features
 

@@ -106,3 +106,16 @@ def annotation_type_name(annotation: Any) -> str | None:
     if isinstance(annotation, type):
         return annotation.__name__
     return None
+
+
+def click_range(click_type: Any) -> dict[str, Any]:
+    """Return the `Param` range fields of a click `IntRange` / `FloatRange` (else `{}`)."""
+    if not all(hasattr(click_type, a) for a in ("min", "max", "min_open", "max_open", "clamp")):
+        return {}
+    return {
+        "min_value": click_type.min,
+        "max_value": click_type.max,
+        "min_open": bool(click_type.min_open),
+        "max_open": bool(click_type.max_open),
+        "clamp": bool(click_type.clamp),
+    }

@@ -217,3 +217,19 @@ def test_cappa_deprecated_param():
     params = _deprecated_params(create_class(_deprecated_info()))
     assert params["old"].deprecated
     assert not params["new"].deprecated
+
+
+def test_click_keeps_case_insensitive_choices():
+    pytest.importorskip("click")
+    from click.testing import CliRunner
+
+    from clinspector.synthesis.synth_click import create_group
+
+    info = _info()
+    info["build"].params[1].case_sensitive = False
+    calls, handler = _recorder()
+    group = create_group(info, handler=handler)
+    result = CliRunner().invoke(group, ["build", "x", "--mode", "SLOW"])
+    assert result.exit_code == 0, result.output
+    assert calls[-1][1]["mode"] == "slow"
+    assert get_cmd_info(create_group(info))["build"].params[1].case_sensitive is False  # type: ignore[index]

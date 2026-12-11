@@ -270,3 +270,71 @@ def test_coercion_for_annotation(annotation: object, expected: str | None):
     from clinspector.synthesis.synth_clap import _coercion_for_annotation
 
     assert _coercion_for_annotation(annotation) == expected
+
+
+def _transform(text: str, transform: str = "lower") -> None:
+    """Two flags that set one parameter."""
+
+
+def _constrained(n: int = 1, fmt: str = "json", shout: str = "", level: int = 0) -> None:
+    """Range, case-insensitive choice and non-bool flag values."""
+
+
+def test_export_manifest_ranges_case_and_flag_values():
+    click = pytest.importorskip("click")
+
+    cmd = click.Command(
+        name="constrained",
+        callback=_constrained,
+        params=[
+            click.Option(["--n"], type=click.IntRange(0, 10, max_open=True), default=1),
+            click.Option(["--fmt"], type=click.Choice(["json", "yaml"], case_sensitive=False)),
+            click.Option(["--shout"], flag_value="!!", default=""),
+            click.Option(["--level"], flag_value=3, type=int, default=0),
+            click.Option(["--clamped"], type=click.FloatRange(0, 1, clamp=True)),
+        ],
+    )
+    manifest = export_manifest(cmd, name="constrained")
+    params = {p["name"]: p for p in manifest["command"]["params"]}
+    n = params["n"]
+    assert (n["min"], n["max"], n["min_open"], n["max_open"]) == (0, 10, False, True)
+    assert n["clamp"] is False
+    assert params["clamped"]["clamp"] is True
+    assert params["fmt"]["case_sensitive"] is False
+    assert params["n"]["case_sensitive"] is True
+    # `flag_value` stays a bool for older clapshim versions; the real value is next to it
+    assert (params["shout"]["flag_value"], params["shout"]["flag_value_json"]) == (True, "!!")
+    assert params["level"]["flag_value_json"] == 3  # noqa: PLR2004
+    assert params["n"]["flag_value_json"] is None
+
+
+def test_options_sharing_a_parameter_name_pass_through():
+    click = pytest.importorskip("click")
+
+    cmd = click.Command(
+        name="transform",
+        callback=_transform,
+        params=[
+            click.Argument(["text"]),
+            click.Option(["--upper", "transform"], flag_value="upper"),
+            click.Option(["--lower", "transform"], flag_value="lower", default=True),
+        ],
+    )
+    dispatch = export_manifest(cmd, name="transform")["command"]["dispatch"]
+    assert dispatch == {
+        "mode": "passthrough",
+        "reason": "several options set parameter 'transform'",
+    }
+
+
+def test_flag_value_that_is_no_json_passes_through():
+    click = pytest.importorskip("click")
+
+    cmd = click.Command(
+        name="constrained",
+        callback=_constrained,
+        params=[click.Option(["--shout"], flag_value=object(), default="")],
+    )
+    manifest = export_manifest(cmd, name="constrained")
+    assert manifest["command"]["dispatch"]["mode"] == "passthrough"
+    assert "shout" in manifest["command"]["dispatch"]["reason"]

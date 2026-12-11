@@ -5,6 +5,7 @@ from typing import Any
 import click
 
 from clinspector.introspect._utils import (
+    click_range,
     first_envvar,
     resolve_command,
     type_name,
@@ -31,6 +32,8 @@ def _parse_param(p: click.Parameter) -> param.Param:
     dct["is_eager"] = p.is_eager
     dct["expose_value"] = p.expose_value
     dct["type"] = type_name(p.type)
+    dct["case_sensitive"] = bool(getattr(p.type, "case_sensitive", True))
+    dct |= click_range(p.type)
     dct.setdefault("hidden", getattr(p, "hidden", False))
     dct["deprecated"] = bool(getattr(p, "deprecated", False))  # bool or message
     if not dct.get("is_flag"):

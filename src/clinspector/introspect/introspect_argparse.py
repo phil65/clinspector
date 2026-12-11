@@ -62,6 +62,37 @@ def _expand_prog(text: str | None, prog: str) -> str | None:
     return text
 
 
+# `type=` functions that fold the case before argparse checks the choices
+_CASE_FOLDING_TYPES = (str.lower, str.upper, str.casefold)
+
+
+def _choices_and_range(action: argparse.Action) -> dict[str, Any]:
+    """Return the choices of an action, or a range for `choices=range(a, b)`.
+
+    A contiguous `range` (step 1) is a numeric range: listing `range(1, 65536)` member
+    by member would give 65535 choices.
+    """
+    choices = action.choices
+    if choices is None:
+        return {"choices": None}
+    if isinstance(choices, range) and choices.step == 1 and len(choices):
+        return {"choices": None, "min_value": choices.start, "max_value": choices.stop - 1}
+    return {
+        "choices": [str(c) for c in choices],
+        "case_sensitive": action.type not in _CASE_FOLDING_TYPES,
+    }
+
+
+def _flag_value(action: argparse.Action) -> Any:
+    """Return the value a flag action stores (`const` of `store_const` / `append_const`)."""
+    if isinstance(action, argparse.BooleanOptionalAction):
+        return True
+    # store_true / store_false are store_const actions with `const=True` / `False`
+    if isinstance(action, argparse._StoreConstAction | argparse._AppendConstAction):
+        return action.const
+    return False
+
+
 def _parse_action(action: argparse.Action, formatter: argparse.HelpFormatter) -> param.Param:
     """Convert an argparse `Action` into a `Param`."""
     opts = list(action.option_strings)
@@ -84,7 +115,8 @@ def _parse_action(action: argparse.Action, formatter: argparse.HelpFormatter) ->
         is_flag=isinstance(action, _FLAG_ACTIONS),
         count=isinstance(action, argparse._CountAction),
         multiple=isinstance(action, _MULTIPLE_ACTIONS),
-        choices=[str(c) for c in action.choices] if action.choices is not None else None,
+        flag_value=_flag_value(action),
+        **_choices_and_range(action),
         type=type_name(action.type),
         deprecated=bool(getattr(action, "deprecated", False)),  # not in typeshed yet
     )

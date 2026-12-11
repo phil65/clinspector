@@ -7,6 +7,7 @@ from typer.main import get_command
 
 from clinspector.introspect._utils import (
     annotation_type_name,
+    click_range,
     first_envvar,
     resolve_command,
     type_name,
@@ -24,18 +25,34 @@ def _choice_str(choice: Any) -> str:
     return str(choice.value) if isinstance(choice, enum.Enum) else str(choice)
 
 
+def _typer_range(p: _click.Parameter, info: Any) -> dict[str, Any]:
+    """Return the range fields of a typer parameter with `min` / `max` (typer >= 0.26)."""
+    lo, hi = getattr(p, "min", None), getattr(p, "max", None)
+    # typer checks `min <= value <= max` (count options get `min=0` without a check)
+    if getattr(p, "count", False) and getattr(info, "min", None) is None:
+        lo = None
+    if lo is None and hi is None:
+        return {}
+    return {"min_value": lo, "max_value": hi, "clamp": bool(getattr(info, "clamp", False))}
+
+
 def _parse_param(p: _click.Parameter) -> param.Param:
     annotation = choices = None
     click_type = getattr(p, "type", None)
+    constraints: dict[str, Any] = {}
     if isinstance(p, TyperOption | TyperArgument) and (
         descriptor := getattr(p, "type_descriptor", None)
     ):
         # typer versions with a type descriptor (original Python annotation)
         annotation = descriptor.annotation
         choices = descriptor.choices
+        constraints = _typer_range(p, descriptor.parameter_info)
+        constraints["case_sensitive"] = bool(descriptor.case_sensitive)
     else:
         # other typer versions only expose the click ParamType
         choices = getattr(click_type, "choices", None)
+        constraints = click_range(click_type)
+        constraints["case_sensitive"] = bool(getattr(click_type, "case_sensitive", True))
     opt = p if isinstance(p, TyperOption) else None
     return param.Param(
         name=p.name,
@@ -60,6 +77,7 @@ def _parse_param(p: _click.Parameter) -> param.Param:
         count=opt.count if opt else False,
         # bool or message; typer's bundled click has no parameter deprecation (yet)
         deprecated=bool(getattr(p, "deprecated", False)),
+        **constraints,
     )
 
 

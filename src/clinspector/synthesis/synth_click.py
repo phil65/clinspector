@@ -44,7 +44,7 @@ def _create_param(param_info: Param) -> click.Parameter:
 
     kwargs: dict[str, Any] = {}
     if param_info.choices:
-        kwargs["type"] = click.Choice(param_info.choices)
+        kwargs["type"] = click.Choice(param_info.choices, case_sensitive=param_info.case_sensitive)
     if param_info.metavar:
         kwargs["metavar"] = param_info.metavar
     help_text, deprecated = _deprecation(param_info)

@@ -13,6 +13,7 @@ import importlib
 import importlib.metadata
 import inspect
 import json
+import numbers
 import pathlib
 import shutil
 import subprocess
@@ -235,11 +236,17 @@ def _analyze_direct_dispatch(  # noqa: PLR0911
         return _passthrough("callback is not top-level importable")
 
     # Check params for features requiring full framework runtime
+    seen_names: set[str] = set()
     for p in cmd_info.params:
         if is_help_param(p):
             continue
         if p.is_eager or not p.expose_value or p.prompt:
             return _passthrough(f"option '{p.name}' requires framework runtime")
+        if p.name in seen_names:  # click's feature switches (`--upper` / `--lower`)
+            return _passthrough(f"several options set parameter '{p.name}'")
+        seen_names.add(p.name)
+        if _is_value_flag(p) and p.flag_value is not None and _json_safe(p.flag_value) is None:
+            return _passthrough(f"flag value of option '{p.name}' is not JSON-serializable")
 
     try:
         sig = inspect.signature(unwrapped)
@@ -272,8 +279,24 @@ def _analyze_direct_dispatch(  # noqa: PLR0911
     }
 
 
+def _is_value_flag(p: Param) -> bool:
+    """Whether `p` is a flag that stores its `flag_value` (no counter)."""
+    return p.is_flag and not p.count
+
+
+def _json_number(value: Any) -> int | float | None:
+    """Return a range bound as a JSON number (cyclopts also allows `Decimal` / `Fraction`)."""
+    if value is None or isinstance(value, int | float):
+        return value
+    return float(value) if isinstance(value, numbers.Real) else None
+
+
 def _param_to_manifest(p: Param, *, help_heading: str | None = None) -> dict[str, Any]:
-    """Serialize a `Param` into the `clapshim` JSON representation."""
+    """Serialize a `Param` into the `clapshim` JSON representation.
+
+    `flag_value` stays a bool (schema v1 readers expect one); `flag_value_json` holds the
+    value a flag really stores, e.g. `"upper"` for click's `flag_value="upper"`.
+    """
     return {
         "name": p.name,
         "param_type_name": p.param_type_name,
@@ -287,12 +310,19 @@ def _param_to_manifest(p: Param, *, help_heading: str | None = None) -> dict[str
         "required": bool(p.required),
         "is_flag": bool(p.is_flag),
         "flag_value": bool(p.flag_value),
+        "flag_value_json": _json_safe(p.flag_value) if _is_value_flag(p) else None,
         "count": bool(p.count),
         "multiple": bool(p.multiple),
         "nargs": p.nargs,
         "hidden": bool(p.hidden),
         "metavar": p.metavar,
         "choices": list(p.choices) if p.choices is not None else None,
+        "case_sensitive": bool(p.case_sensitive),
+        "min": _json_number(p.min_value),
+        "max": _json_number(p.max_value),
+        "min_open": bool(p.min_open),
+        "max_open": bool(p.max_open),
+        "clamp": bool(p.clamp),
         "is_eager": bool(p.is_eager),
         "expose_value": bool(p.expose_value),
     }

@@ -1,5 +1,6 @@
 """Introspection module for cyclopts CLI applications."""
 
+import enum
 import inspect
 import types
 import typing
@@ -47,8 +48,48 @@ def _parse_argument(argument: Argument) -> param.Param:
         metavar=names[0] if positional and names else None,
         envvar=first_envvar(argument.parameter.env_var),
         choices=[str(c) for c in choices] if choices else None,
+        case_sensitive=_enum_case_sensitive(hint, argument.parameter.name_transform),
         type=annotation_type_name(hint),
+        **_number_range(argument.parameter.validator),
     )
+
+
+def _number_range(validators: Any) -> dict[str, Any]:
+    """Return the range fields of a `cyclopts.validators.Number` among `validators`."""
+    from cyclopts.validators import Number
+
+    if not isinstance(validators, tuple | list):
+        validators = (validators,)
+    number = next((v for v in validators if isinstance(v, Number)), None)
+    if number is None:
+        return {}
+    fields: dict[str, Any] = {}
+    if number.gte is not None or number.gt is not None:
+        open_ = number.gte is None
+        fields |= {"min_value": number.gt if open_ else number.gte, "min_open": open_}
+    if number.lte is not None or number.lt is not None:
+        open_ = number.lte is None
+        fields |= {"max_value": number.lt if open_ else number.lte, "max_open": open_}
+    return fields
+
+
+def _enum_case_sensitive(hint: Any, name_transform: Any) -> bool:
+    """Whether cyclopts matches the members of an `Enum` hint case-sensitively.
+
+    cyclopts runs the `name_transform` (default: lowercase, `_` -> `-`) over both the
+    member names and the given value, so the default matches `RED` and `red` alike.
+    """
+    hint = _strip_optional(hint)
+    if typing.get_origin(hint) in (list, set, tuple, frozenset) and typing.get_args(hint):
+        hint = typing.get_args(hint)[0]
+    if not (isinstance(hint, type) and issubclass(hint, enum.Enum)):
+        return True
+    if name_transform is None:
+        from cyclopts import default_name_transform as name_transform
+    try:
+        return any(name_transform(m.upper()) != name_transform(m.lower()) for m in hint.__members__)
+    except Exception:  # noqa: BLE001
+        return True
 
 
 def _strip_optional(hint: Any) -> Any:

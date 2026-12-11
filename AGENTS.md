@@ -39,6 +39,9 @@ Its main consumer is mknodes (CLI documentation nodes), so treat the public API
   `synth_clap.py` exports JSON manifests for clapshim (`export_manifest`,
   `export_from_help`, `export_entrypoint`, CLI `python -m clinspector.synthesis.synth_clap`);
   clapshim depends on its schema (`SCHEMA_VERSION`).
+    New manifest keys must be optional for clapshim (serde defaults) and must not change the
+    type of an existing key: older clapshim releases read the manifests too (`flag_value`
+    stays a bool, `flag_value_json` carries the real value).
 - `src/clinspector/help_providers/`: external help sources. `base.py` defines the
   `HelpProvider` protocol and `CommandHelp`/`Example`; `tldr_pages.py` (`tldr` extra)
   and `man_pages.py` (fetches via `anyenv`, `man-pages` extra) implement it. All async.

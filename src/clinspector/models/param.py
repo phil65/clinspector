@@ -15,8 +15,9 @@ class Param:
     """The default value of the parameter."""
     envvar: str | None = None
     """The environment variable name for this parameter."""
-    flag_value: bool = False
-    """Value used for this flag if enabled."""
+    flag_value: Any = False
+    """Value the flag stores when given (`True` for plain flags; any value for click's
+    `flag_value=...` or argparse's `store_const`)."""
     help: str | None = None
     """A formatted help text for this parameter."""
     hidden: bool = False
@@ -49,6 +50,18 @@ class Param:
     """How value is represented in the help page."""
     choices: list[str] | None = None
     """List of valid choices for this parameter."""
+    case_sensitive: bool = True
+    """Whether `choices` are matched case-sensitively."""
+    min_value: float | None = None
+    """Lower bound of a numeric value (an int for integer ranges), `None` if unbounded."""
+    max_value: float | None = None
+    """Upper bound of a numeric value (an int for integer ranges), `None` if unbounded."""
+    min_open: bool = False
+    """Whether `min_value` itself is excluded (`value > min_value`)."""
+    max_open: bool = False
+    """Whether `max_value` itself is excluded (`value < max_value`)."""
+    clamp: bool = False
+    """Whether out-of-range values are clamped to the bounds instead of rejected."""
     deprecated: bool = False
     """Whether this parameter is deprecated."""
 
