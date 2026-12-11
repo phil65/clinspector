@@ -3,7 +3,7 @@
 from typing import TYPE_CHECKING, Any
 
 import cappa
-from cappa.arg import ArgAction
+from cappa.arg import ArgAction, NumArgs
 from cappa.default import Env
 from cappa.type_view import Empty
 
@@ -45,12 +45,23 @@ def _flags(value: Any) -> list[str]:
     return [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
 
 
+def _nargs(num_args: Any) -> int | str:
+    """Return the number of values of a (collected) cappa `num_args`.
+
+    cappa reports `NumArgs` objects (`n`, -1 = unbounded; `required=False`: the value is
+    optional, like argparse's `nargs="?"`).
+    """
+    if isinstance(num_args, NumArgs):
+        return "?" if not num_args.required else num_args.n
+    return num_args if isinstance(num_args, int) else 1
+
+
 def _get_param_from_arg(arg: Arg[Any]) -> param.Param:
     """Convert a (collected) cappa `Arg` to a Param object."""
     opts = [*_flags(arg.short), *_flags(arg.long)]
     default, envvar = _default_and_env(arg)
     action = arg.action
-    num_args = arg.num_args if isinstance(arg.num_args, int) else 1
+    nargs = _nargs(arg.num_args)
     field_name = str(arg.field_name)
     metavar = arg.value_name if isinstance(arg.value_name, str) else None
     return param.Param(
@@ -62,8 +73,8 @@ def _get_param_from_arg(arg: Arg[Any]) -> param.Param:
         opts=opts,
         is_flag=action in _FLAG_ACTIONS,
         count=action is ArgAction.count,
-        multiple=action in _MULTIPLE_ACTIONS or num_args == -1,
-        nargs=num_args,
+        multiple=action in _MULTIPLE_ACTIONS or nargs == -1,
+        nargs=nargs,
         choices=[str(c) for c in arg.choices] if arg.choices else None,
         type=annotation_type_name(getattr(arg.type_view, "annotation", None)),
         metavar=metavar if metavar != field_name else None,

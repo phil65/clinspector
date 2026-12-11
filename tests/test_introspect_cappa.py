@@ -81,3 +81,24 @@ def test_deprecated_param():
     assert params["old"].deprecated is True
     assert params["older"].deprecated is True
     assert params["new"].deprecated is False
+
+
+def test_num_args():
+    """Cappa reports `num_args` as `NumArgs` objects: unbounded positionals are multiple."""
+
+    @cappa.command(name="files")
+    @dataclass
+    class Files:
+        paths: Annotated[list[str], cappa.Arg()]
+        pair: Annotated[tuple[str, str], cappa.Arg(long=True)] = ("a", "b")
+        optional_value = cappa.NumArgs(required=False, default="x")
+        level: Annotated[str | None, cappa.Arg(long=True, num_args=optional_value)] = None
+
+    info = get_cmd_info(Files)
+    assert info
+    params = {p.name: p for p in info.params}
+    assert params["paths"].nargs == -1
+    assert params["paths"].multiple
+    assert params["pair"].nargs == 2  # noqa: PLR2004
+    assert not params["pair"].multiple
+    assert params["level"].nargs == "?"
