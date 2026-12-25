@@ -1,8 +1,32 @@
 import dataclasses
+import datetime as dt
+import decimal
+import enum
+import os
 from typing import Any, Literal
+import uuid
 
 
 ParamTypeName = Literal["option", "argument"]
+
+
+# values that are given as text on a command line
+_TEXT_TYPES = (os.PathLike, dt.date, dt.time, dt.timedelta, decimal.Decimal, uuid.UUID)
+
+
+def _json_value(value: Any) -> Any:
+    """Return the JSON form of `value`, `None` if there is none (a stream, a function)."""
+    if isinstance(value, enum.Enum):
+        return _json_value(value.value)
+    if isinstance(value, set | frozenset):
+        value = sorted(value, key=str)
+    if isinstance(value, list | tuple):
+        return [_json_value(v) for v in value]
+    if isinstance(value, dict):
+        return {str(k): _json_value(v) for k, v in value.items()}
+    if isinstance(value, _TEXT_TYPES):
+        return str(value)
+    return value if isinstance(value, bool | int | float | str) else None
 
 
 @dataclasses.dataclass
@@ -83,8 +107,12 @@ class Param:
         return self.param_type_name == "option"
 
     def to_dict(self) -> dict[str, Any]:
-        """Return a dict representation of this param."""
-        return dataclasses.asdict(self)
+        """Return a dict representation of this param, which can be written as JSON.
+
+        A default like a path or a date becomes text, an enum member its value, and a
+        default without a JSON form (a stream, a function) `None`.
+        """
+        return {f.name: _json_value(getattr(self, f.name)) for f in dataclasses.fields(self)}
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Param:

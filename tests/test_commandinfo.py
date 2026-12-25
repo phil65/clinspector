@@ -1,8 +1,12 @@
 import argparse
 import dataclasses
+import datetime as dt
+import decimal
 import enum
+import json
 import os
 import pathlib
+import sys
 from typing import Annotated
 
 import pytest
@@ -54,8 +58,6 @@ def test_build_cli_command():
 
 
 def test_to_dict_roundtrip():
-    import json
-
     info = _info()
     info.callback = print
     data = info.to_dict()
@@ -66,6 +68,31 @@ def test_to_dict_roundtrip():
     assert restored["build"].full_command == "tool build"
     assert restored["build"].params[1].multiple
     assert restored["build"].params[-1].deprecated
+
+
+@pytest.mark.parametrize(
+    ("default", "expected"),
+    [
+        (pathlib.PurePosixPath("a/b"), "a/b"),
+        (dt.date(2026, 1, 2), "2026-01-02"),
+        (decimal.Decimal("1.50"), "1.50"),
+        ((1, "a", None), [1, "a", None]),
+        ({"b", "a"}, ["a", "b"]),
+        ({"x": [pathlib.PurePosixPath("c")]}, {"x": ["c"]}),
+        (lambda: "computed", None),
+        (sys.stdin, None),  # `to_dict()` failed: can't be copied
+    ],
+)
+def test_defaults_in_to_dict_are_json(default: object, expected: object):
+    info = CommandInfo(name="tool", params=[Param(name="x", opts=["--x"], default=default)])
+    data = json.loads(json.dumps(info.to_dict()))
+    assert CommandInfo.from_dict(data).params[0].default == expected
+
+
+def test_enum_members_in_to_dict_are_their_values():
+    param = Param(name="x", opts=["--x"], default=[Color.RED], flag_value=Color.BLUE)
+    data = json.loads(json.dumps(param.to_dict()))
+    assert (data["default"], data["flag_value"]) == (["red"], "blue")
 
 
 def test_param_from_dict_without_deprecated():
@@ -93,8 +120,6 @@ def test_execute_callback():
 
 
 def test_execute_cli():
-    import sys
-
     info = CommandInfo(name=sys.executable, params=[Param(name="code", opts=["-c"])])
     result = info.execute_cli({"code": "print('hi')"}, capture_output=True)
     assert result.returncode == 0
@@ -102,8 +127,6 @@ def test_execute_cli():
 
 
 def test_execute_cli_env_extends_environment(monkeypatch: pytest.MonkeyPatch):
-    import sys
-
     monkeypatch.setenv("CLINSPECTOR_INHERITED", "kept")
     code = "import os; print(os.environ['CLINSPECTOR_INHERITED'], os.environ['CLINSPECTOR_SET'])"
     info = CommandInfo(name=sys.executable, params=[Param(name="code", opts=["-c"])])

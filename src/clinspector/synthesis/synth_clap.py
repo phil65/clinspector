@@ -799,7 +799,8 @@ def export_entrypoint(
         app_spec: Optional explicit `module:attr` pointing to the CLI app object.
         allow_direct: Whether eligible leaf commands may use direct lazy dispatch.
         from_help: Force parsing `--help` output instead of framework introspection.
-        script_path: Optional path to the original executable script for `--help` fallback.
+        script_path: Optional path to the original executable script, for the `--help` fallback
+            and for programs without an entry point.
 
     Returns:
         JSON-serializable manifest dict (schema v1).
@@ -838,7 +839,8 @@ def export_entrypoint(
             ep_obj = eps[0].load()
         cli_obj, spec_mod, spec_attr, spec_watched = _resolve_object_spec(app_spec)
         watched.extend(spec_watched)
-        if not ep_module:
+        # without an entry point clapshim runs the script, which may do more than call the app
+        if not ep_module and not script_path and callable(cli_obj):
             ep_module, ep_attr = spec_mod, spec_attr
     else:
         if not eps:
@@ -916,7 +918,8 @@ def _cli_main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--script-path",
-        help="Path to the original executable script (used for `--from-help` fallback)",
+        help="Path to the original executable script (used for the `--from-help` fallback, "
+        "and to run programs that are no entry point)",
     )
     parser.add_argument("-o", "--output", help="Write JSON manifest to path (default: stdout)")
     args = parser.parse_args(argv)

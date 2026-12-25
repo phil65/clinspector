@@ -1,6 +1,7 @@
 import enum
 import importlib
 import importlib.metadata
+import json
 import pathlib
 import sys
 import types
@@ -204,6 +205,25 @@ def test_export_entrypoint_with_app_spec(app_module: pathlib.Path):
     assert [p["name"] for p in manifest["command"]["params"]] == ["name"]
 
 
+def test_export_entrypoint_of_a_script_without_entry_point(
+    app_module: pathlib.Path, tmp_path: pathlib.Path
+):
+    """Clapshim runs the script then: only the script calls `parse_args()` of a parser."""
+    from clinspector.synthesis.synth_clap import _cli_main, export_entrypoint
+
+    with app_module.open("a", encoding="utf-8") as file:
+        file.write("\nimport argparse\nparser = argparse.ArgumentParser('demo')\n")
+    out = tmp_path / "manifest.json"
+    args = ["clap-demo", "--script-path", str(tmp_path / "clap-demo"), "-o", str(out), "--app"]
+    for attr in ("parser", "cli"):
+        assert _cli_main([*args, f"clap_test_app:{attr}"]) == 0
+        manifest = json.loads(out.read_text(encoding="utf-8"))
+        assert manifest["entrypoint"] == {"module": "", "attr": ""}
+    # a parser can't be called, with or without a script
+    manifest = export_entrypoint("clap-test-no-such-script", app_spec="clap_test_app:parser")
+    assert manifest["entrypoint"] == {"module": "", "attr": ""}
+
+
 def test_export_entrypoint_with_extras_strips_extras_from_attr(
     load_app: ModuleFactory, monkeypatch: pytest.MonkeyPatch
 ):
@@ -241,8 +261,6 @@ def test_discover_cli_object(app_module: pathlib.Path):
 
 
 def test_cli_main_writes_manifest(app_module: pathlib.Path, tmp_path: pathlib.Path):
-    import json
-
     from clinspector.synthesis.synth_clap import _cli_main
 
     out = tmp_path / "out" / "manifest.json"
