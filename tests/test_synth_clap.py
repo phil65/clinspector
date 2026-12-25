@@ -1,3 +1,4 @@
+import dataclasses
 import decimal
 import enum
 import fractions
@@ -838,3 +839,39 @@ def test_range_bounds_of_other_number_types():
     assert _json_number(decimal.Decimal("0.5")) == 0.5  # noqa: PLR2004
     assert _json_number(fractions.Fraction(1, 2)) == 0.5  # noqa: PLR2004
     assert _json_number(decimal.Decimal("-Infinity")) is None
+
+
+def _version_options(command: dict[str, typing.Any]) -> list[tuple[list[str], bool]]:
+    return [(p["opts"], p["hidden"]) for p in command["params"] if p["is_eager"] and p["is_flag"]]
+
+
+def test_version_option_of_cyclopts():
+    """Without the option in the manifest, clapshim prints the version of the distribution."""
+    cyclopts = pytest.importorskip("cyclopts")
+    app = cyclopts.App(name="tool", version="9.9", version_flags=["--version", "-V"])
+    app.command(lambda: None, name="hi")
+    command = export_manifest(app)["command"]
+    assert _version_options(command) == [(["--version", "-V"], False)]
+    assert _version_options(command["subcommands"]["hi"]) == [(["--version", "-V"], False)]
+    app = cyclopts.App(name="tool", version_flags=[])
+    assert _version_options(export_manifest(app)["command"]) == []
+
+
+def test_version_option_of_cappa():
+    cappa = pytest.importorskip("cappa")
+
+    @cappa.command
+    @dataclasses.dataclass
+    class Main:
+        verbose: typing.Annotated[bool, cappa.Arg(short="-v")] = False
+
+    command = export_manifest(Main, name="main")["command"]
+    assert _version_options(command) == [(["--version"], True)]
+
+
+def test_version_option_of_programs_read_from_help(tmp_path: pathlib.Path):
+    script = tmp_path / "tool.py"
+    parser = "argparse.ArgumentParser()"
+    script.write_text(f"import argparse\np = {parser}\np.add_argument('-v')\np.parse_args()\n")
+    command = export_from_help([sys.executable, str(script)], name="tool")["command"]
+    assert _version_options(command) == [(["-V", "--version"], True)]

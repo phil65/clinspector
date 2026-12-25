@@ -228,7 +228,8 @@ def test_parameters_given_by_position_or_name():
         "name": False,
     }
     params = export_manifest(app)["command"]["params"]
-    assert [p["allow_positional"] for p in params] == [False, True, False, False]
+    positional = [p["allow_positional"] for p in params if not p["is_eager"]]
+    assert positional == [False, True, False, False]
 
 
 def test_usage_matches_help(capsys: pytest.CaptureFixture[str]):
