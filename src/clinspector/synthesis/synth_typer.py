@@ -73,6 +73,18 @@ def _create_callback(cmd_info: CommandInfo, handler: Handler | None) -> Callable
     return callback
 
 
+def _add_command(
+    app: typer.Typer, name: str, cmd_info: CommandInfo, handler: Handler | None
+) -> None:
+    app.command(
+        name=name or None,
+        help=cmd_info.description,
+        hidden=cmd_info.hidden,
+        deprecated=cmd_info.deprecated,
+        epilog=cmd_info.epilog,
+    )(_create_callback(cmd_info, handler))
+
+
 def create_app(cmd_info: CommandInfo, handler: Handler | None = None) -> typer.Typer:
     """Create a Typer app from a CommandInfo object.
 
@@ -84,26 +96,19 @@ def create_app(cmd_info: CommandInfo, handler: Handler | None = None) -> typer.T
     Returns:
         A Typer application with all commands and subcommands
     """
-    app = typer.Typer(
-        name=cmd_info.name,
-        help=cmd_info.description,
-        no_args_is_help=True,
-    )
+    app = typer.Typer(name=cmd_info.name, help=cmd_info.description, no_args_is_help=True)
+    if not cmd_info.subcommands:
+        _add_command(app, cmd_info.name, cmd_info, handler)
+        return app
 
-    if handler or any(not is_help_param(p) for p in cmd_info.params):
-        app.callback()(_create_callback(cmd_info, handler))
+    # also without params: typer drops the name of an only subcommand if there's no callback
+    app.callback()(_create_callback(cmd_info, handler))
 
     # Add all subcommands recursively
     for name, subcmd in cmd_info.subcommands.items():
         if subcmd.subcommands:
             app.add_typer(create_app(subcmd, handler), name=name, hidden=subcmd.hidden)
         else:
-            app.command(
-                name=name,
-                help=subcmd.description,
-                hidden=subcmd.hidden,
-                deprecated=subcmd.deprecated,
-                epilog=subcmd.epilog,
-            )(_create_callback(subcmd, handler))
+            _add_command(app, name, subcmd, handler)
 
     return app

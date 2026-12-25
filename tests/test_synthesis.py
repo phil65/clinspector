@@ -416,3 +416,46 @@ def test_flag_with_only_a_negative_name():
     assert info["run"].params[0].opt_str == "`--no-cache`"
     _check_apps(info, "run", {"cache": True})
     _check_apps(info, "run --no-cache", {"cache": False})
+
+
+@pytest.mark.parametrize("with_handler", [False, True])
+def test_typer_single_command(with_handler: bool):
+    """It was the callback of a group without commands: `Missing command.`."""
+    pytest.importorskip("typer")
+    from typer.testing import CliRunner
+
+    from clinspector.synthesis.synth_typer import create_app
+
+    params = [Param(name="who", param_type_name="argument", required=True)]
+    info = CommandInfo(name="greet", description="Greet.", epilog="Bye.", params=params)
+    calls, handler = _recorder()
+    app = create_app(info, handler=handler if with_handler else None)
+    result = CliRunner().invoke(app, ["world"])
+    assert result.exit_code == 0, result.output
+    assert calls == ([("greet", {"who": "world"})] if with_handler else [])
+    roundtrip = get_cmd_info(app)
+    assert roundtrip
+    assert (roundtrip.name, roundtrip.description, roundtrip.epilog) == ("greet", "Greet.", "Bye.")
+    assert roundtrip.usage.startswith("greet [OPTIONS]")
+
+
+@pytest.mark.parametrize("path", [["build"], ["image", "build"]])
+def test_typer_group_with_one_command(path: list[str]):
+    """Typer dropped the name of the command if there was no handler."""
+    pytest.importorskip("typer")
+    from typer.testing import CliRunner
+
+    from clinspector.synthesis.synth_typer import create_app
+
+    info = CommandInfo(
+        name="build", params=[Param(name="src", param_type_name="argument", required=True)]
+    )
+    for name in reversed(["tool", *path[:-1]]):
+        info = CommandInfo(name=name, subcommands={info.name: info})
+    app = create_app(info)
+    result = CliRunner().invoke(app, [*path, "x"])
+    assert result.exit_code == 0, result.output
+    roundtrip = get_cmd_info(app)
+    assert roundtrip
+    assert roundtrip.name == "tool"
+    assert list(roundtrip.subcommands) == path[:1]
