@@ -3,6 +3,7 @@
 from typing import Annotated, Literal
 
 import pytest
+from rich.console import Console
 
 from clinspector.introspect import get_cmd_info
 from clinspector.introspect.introspect_cyclopts import get_info
@@ -252,8 +253,9 @@ def test_usage_matches_help(capsys: pytest.CaptureFixture[str]):
     @app.command
     def plain(): ...
 
+    console = Console(color_system=None)  # also with FORCE_COLOR, like in CI
     for info in get_info(app).walk():
-        app.help_print(info.full_path[1:])
+        app.help_print(info.full_path[1:], console=console)
         help_text = " ".join(capsys.readouterr().out.split("\n\n")[0].split())
         assert help_text.removeprefix("Usage: ") == info.usage
 
