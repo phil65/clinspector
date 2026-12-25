@@ -1,8 +1,13 @@
+import argparse
+import collections
 import enum
+import io
+from typing import Any
 
 import pytest
 
-from clinspector.introspect.markdown import get_cmd_markdown
+from clinspector import Param
+from clinspector.introspect.markdown import _get_jinja_env, get_cmd_markdown
 
 
 click = pytest.importorskip("click")
@@ -153,3 +158,32 @@ def test_get_cmd_markdown_enum_defaults():
     assert "**Default:** low\n" in text
     assert "**Default:** low, very high\n" in text
     assert "**Default:** VERY_HIGH\n" in get_cmd_markdown(cmd)
+
+
+class Stdin(io.StringIO):
+    name = "<stdin>"
+
+
+def test_get_cmd_markdown_stream_default():
+    """The stream was read to its end, which waits forever for `sys.stdin` of a terminal."""
+    parser = argparse.ArgumentParser("tool")
+    streams = [Stdin("a\nb\n"), io.StringIO("c\n"), Stdin("")]
+    for i, stream in enumerate(streams):
+        parser.add_argument(f"--in{i}", default=stream)
+    sections = get_cmd_markdown(parser).split("###")[-3:]
+    assert [stream.read() for stream in streams] == ["a\nb\n", "c\n", ""]
+    defaults = ["stdin", "(dynamic)", "stdin"]
+    for section, default in zip(sections, defaults):
+        assert f"**Default:** {default}\n" in section
+
+
+@pytest.mark.parametrize("value", [None, "", b"", [], set(), range(0), collections.deque()])
+def test_empty_defaults_are_left_out(value: Any):
+    text = _get_jinja_env().render_template("param", param=Param(name="x", default=value))
+    assert "Default" not in text
+
+
+@pytest.mark.parametrize("value", [0, False, ["a"], {"a"}, "text"])
+def test_other_defaults_are_shown(value: Any):
+    text = _get_jinja_env().render_template("param", param=Param(name="x", default=value))
+    assert f"**Default:** {value}\n" in text

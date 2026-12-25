@@ -1,5 +1,7 @@
+from collections.abc import Sequence, Set as AbstractSet
 import enum
 import importlib.util
+import io
 from typing import TYPE_CHECKING, Any
 
 from clinspector import get_cmd_info
@@ -30,14 +32,33 @@ def _get_jinja_env() -> Environment:
         lstrip_blocks=True,
     )
     env.add_filter("default_text", _default_text)
+    env.add_filter("has_default", _has_default)
     env.add_template("param", _PARAM_TEMPLATE)
     env.add_template("command", _COMMAND_TEMPLATE)
     return env
 
 
-def _default_text(param: Param) -> str:
-    """Return the default for the docs: callables (computed defaults) as `(dynamic)`."""
+def _has_default(param: Param) -> bool:
+    """Whether the docs show the default: not for `None` and empty texts, lists and sets.
+
+    Checked here, as a comparison in the template iterates the default, which reads a stream
+    to its end.
+    """
     value = param.default
+    if isinstance(value, Sequence | AbstractSet) and not isinstance(value, tuple):
+        return len(value) > 0
+    return value is not None
+
+
+def _default_text(param: Param) -> str:
+    """Return the default for the docs: callables (computed defaults) as `(dynamic)`.
+
+    Streams are shown by their name, `sys.stdin` as `stdin`.
+    """
+    value = param.default
+    if isinstance(value, io.IOBase):
+        name = getattr(value, "name", None)
+        return name.strip("<>") if isinstance(name, str) else "(dynamic)"
     if callable(value) and not isinstance(value, type):
         return "(dynamic)"
     if isinstance(value, list | tuple) and any(isinstance(v, enum.Enum) for v in value):
@@ -69,7 +90,7 @@ Environment variable: {{ param.envvar }}
 **Multiple values allowed.**
 
 {% endif %}
-{% if param.default is not none and param.default not in ([], "") %}
+{% if param | has_default %}
 **Default:** {{ param | default_text }}
 
 {% endif %}
