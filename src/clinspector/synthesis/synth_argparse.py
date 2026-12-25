@@ -72,9 +72,11 @@ def _populate(parser: argparse.ArgumentParser, cmd_info: CommandInfo, depth: int
     dest = "command" if depth == 0 else f"{cmd_info.name}_command"
     subparsers = parser.add_subparsers(title="commands", dest=dest, required=True)
     for name, subcmd in cmd_info.subcommands.items():
+        # argparse lists the commands that have a `help`, SUPPRESS would be printed
+        listed: dict[str, Any] = {} if subcmd.hidden else {"help": _help(subcmd.description)}
         subparser = subparsers.add_parser(
             name,
-            help=argparse.SUPPRESS if subcmd.hidden else _help(subcmd.description),
+            **listed,
             description=subcmd.description,
             epilog=subcmd.epilog,
         )

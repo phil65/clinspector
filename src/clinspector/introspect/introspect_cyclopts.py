@@ -162,7 +162,7 @@ def _parse_app(app: App, parent_name: str = "") -> commandinfo.CommandInfo:
 
     # Parse subcommands
     subcommands = {}
-    seen: set[int] = set()
+    seen: dict[int, str] = {}
     # Commands of apps registered with `name="*"` belong to the app itself
     apps = (app, *app._flattened_subapps)
     flags = {flag for a in apps for flag in (*a.help_flags, *a.version_flags)}
@@ -172,9 +172,10 @@ def _parse_app(app: App, parent_name: str = "") -> commandinfo.CommandInfo:
             continue
         # aliases (`name=["build", "b"]`) share one App (or CommandSpec, if loaded lazily)
         registered = app._get_item(cmd_name)
-        if id(registered) in seen:
+        if first := seen.get(id(registered)):
+            subcommands[first].aliases.append(cmd_name)
             continue
-        seen.add(id(registered))
+        seen[id(registered)] = cmd_name
         try:
             subcommands[cmd_name] = _parse_app(app[cmd_name], full_name)
         except Exception:

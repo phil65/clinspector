@@ -136,7 +136,7 @@ class CommandInfo:
     params: list[Param] = dataclasses.field(default_factory=list)
     """A list of Params for this command."""
     aliases: list[str] = dataclasses.field(default_factory=list)
-    """Other names of this command in its parent (only Cleo's are known so far)."""
+    """Other names of this command in its parent (known for Cleo, Cyclopts and argparse)."""
     _parent: CommandInfo | None = dataclasses.field(default=None, repr=False, compare=False)
     """Reference to parent command (internal use)."""
 

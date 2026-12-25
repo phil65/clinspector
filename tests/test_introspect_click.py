@@ -310,3 +310,27 @@ def test_description_ends_at_the_form_feed():
     info = get_cmd_info(cmd)
     assert info
     assert info.description == "Do it.\n\na\nb"
+
+
+@pytest.mark.parametrize("all_names", [True, False])
+def test_command_listed_under_another_name(all_names: bool):
+    """Such groups list `extensions | ext` as `extensions` (like the Hugging Face CLI)."""
+
+    class Group(click.Group):
+        def list_commands(self, ctx: Any) -> list[str]:
+            return [name.split(" | ")[0] for name in super().list_commands(ctx) if name != "short"]
+
+        def get_command(self, ctx: Any, cmd_name: str) -> Any:
+            if all_names and (command := super().get_command(ctx, cmd_name)):
+                return command
+            names = {n: c for key, c in self.commands.items() for n in key.split(" | ")}
+            return names.get(cmd_name)
+
+    app = Group("tool")
+    app.add_command(click.Command("extensions", help="Extensions."), "extensions | ext")
+    app.add_command(click.Command("long"))
+    app.add_command(app.commands["long"], "short")  # not listed, but it works
+    info = get_cmd_info(app)
+    assert info
+    assert set(info.subcommands) == {"extensions", "long", "short"}
+    assert info["extensions"].description == "Extensions."

@@ -159,6 +159,10 @@ def test_command_aliases_are_listed_once():
     info = get_info(app)
     assert list(info.subcommands) == ["build"]
     assert info["build"].description == "Build things."
+    assert info["build"].aliases == ["b"]
+    info = get_cmd_info(app, "b")
+    assert info
+    assert info.name == "build"
 
 
 def test_commands_of_flattened_apps():

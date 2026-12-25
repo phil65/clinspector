@@ -50,7 +50,9 @@ def _parser_with_subcommands() -> argparse.ArgumentParser:
 def test_subcommands():
     info = get_cmd_info(_parser_with_subcommands())
     assert info
-    assert set(info.subcommands) == {"build", "old"}  # aliases are skipped
+    assert set(info.subcommands) == {"build", "old"}
+    assert info["build"].aliases == ["b"]
+    assert info["b"] is info["build"]
     build = info["build"]
     assert build.name == "build"
     assert build.description == "Build things"
@@ -156,3 +158,52 @@ def test_formatter_class_without_width_argument():
     info = get_cmd_info(parser)
     assert info
     assert info.usage == "tool [-h] [--name NAME]"
+
+
+def test_aliases_of_commands():
+    """The root command was returned for an alias, and clapshim rejected it."""
+    from clinspector.synthesis.synth_clap import export_manifest
+
+    parser = argparse.ArgumentParser(prog="tool")
+    sub = parser.add_subparsers().add_parser("checkout", aliases=["co", "c"])
+    sub.add_argument("branch")
+    info = get_cmd_info(parser, "co")
+    assert info
+    assert info.name == "checkout"
+    assert info.aliases == ["co", "c"]
+    commands = export_manifest(parser)["command"]["subcommands"]
+    assert commands["co"] == {**commands["checkout"], "name": "co", "hidden": True}
+
+
+class _Quiet(argparse.Action):
+    def __init__(self, option_strings: list[str], dest: str) -> None:
+        super().__init__(option_strings, dest, nargs=0)
+
+    def __call__(self, parser: object, namespace: object, *args: object) -> None:
+        setattr(namespace, self.dest, True)
+
+
+def test_own_action_without_a_value():
+    parser = argparse.ArgumentParser(prog="tool")
+    parser.add_argument("--quiet", action=_Quiet)
+    info = get_cmd_info(parser)
+    assert info
+    assert info.params[-1].is_flag
+    command = info.build_cli_command({"quiet": True})
+    assert command == ["tool", "--quiet"]
+    assert parser.parse_args(command[1:]).quiet is True
+
+
+def test_hidden_commands():
+    parser = argparse.ArgumentParser(prog="tool")
+    sub = parser.add_subparsers()
+    sub.add_parser("build", help="Build it.")
+    sub.add_parser("internal", help=argparse.SUPPRESS)
+    sub.add_parser("described", help=argparse.SUPPRESS, description="Not for users.")
+    info = get_cmd_info(parser)
+    assert info
+    assert not info["build"].hidden
+    assert info["internal"].hidden
+    assert info["internal"].description == ""
+    assert info["described"].hidden
+    assert info["described"].description == "Not for users."
