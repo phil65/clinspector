@@ -51,7 +51,7 @@ def _create_param(param_info: Param) -> click.Parameter:
     if deprecated:
         kwargs["deprecated"] = deprecated
 
-    if param_info.opts:  # It's an option
+    if param_info.is_option and param_info.opts:  # It's an option
         decls = list(param_info.opts)
         if param_info.secondary_opts:
             decls = [f"{decls[0]}/{param_info.secondary_opts[0]}", *decls[1:]]

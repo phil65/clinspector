@@ -32,6 +32,7 @@ def _parse_command(command: Command, name: str | None = None) -> commandinfo.Com
             default=option.default,
             opts=[f"-{s}" for s in (option.shortcut or "").split("|") if s] + [f"--{option.name}"],
             is_flag=option.is_flag(),
+            flag_value=option.is_flag(),
             multiple=option.is_list(),
             param_type_name="option",
         )

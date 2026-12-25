@@ -233,3 +233,38 @@ def test_click_keeps_case_insensitive_choices():
     assert result.exit_code == 0, result.output
     assert calls[-1][1]["mode"] == "slow"
     assert get_cmd_info(create_group(info))["build"].params[1].case_sensitive is False  # type: ignore[index]
+
+
+@pytest.mark.parametrize("framework", ["click", "typer"])
+def test_introspected_arguments_stay_arguments(framework: str):
+    """Click and typer list the name of an argument as its `opts`."""
+    pytest.importorskip("cleo")
+    click = pytest.importorskip("click")
+    typer = pytest.importorskip("typer")
+    from typer.main import get_command
+
+    from clinspector.synthesis import synth_argparse, synth_cleo, synth_click, synth_typer
+
+    def cp(src: str, version: str) -> None: ...
+
+    if framework == "click":
+        tool = click.Group("tool")
+        tool.command("cp")(click.argument("src")(click.argument("version")(cp)))
+    else:
+        tool = typer.Typer(name="tool")
+        tool.callback()(lambda: None)
+        tool.command("cp")(cp)
+    info = get_cmd_info(tool)
+    assert info
+    apps = [
+        synth_click.create_group(info),
+        get_command(synth_typer.create_app(info)),
+        synth_argparse.create_parser(info),
+        synth_cleo.create_app(info),
+    ]
+    for app in apps:
+        synthesized = get_cmd_info(app, "cp")
+        assert synthesized
+        arguments = {p.name for p in synthesized.params if not p.is_option}
+        assert arguments == {"src", "version"}
+        assert "src" not in {p.name for p in synthesized.params if p.is_option}

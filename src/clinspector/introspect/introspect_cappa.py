@@ -72,6 +72,7 @@ def _get_param_from_arg(arg: Arg[Any]) -> param.Param:
         required=bool(arg.required),
         opts=opts,
         is_flag=action in _FLAG_ACTIONS,
+        flag_value=action in _FLAG_ACTIONS - {ArgAction.store_false, ArgAction.count},
         count=action is ArgAction.count,
         multiple=action in _MULTIPLE_ACTIONS or nargs == -1,
         nargs=nargs,

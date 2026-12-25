@@ -36,7 +36,7 @@ def _add_param(parser: argparse.ArgumentParser, param: Param) -> None:
     if param.deprecated:
         kwargs["deprecated"] = True
 
-    if param.opts:  # It's an optional argument
+    if param.is_option and param.opts:  # It's an optional argument
         kwargs["dest"] = param.name
         if param.count:
             kwargs["action"] = "count"
