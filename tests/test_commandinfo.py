@@ -1,6 +1,8 @@
 import argparse
 import dataclasses
+import enum
 import os
+import pathlib
 from typing import Annotated
 
 import pytest
@@ -237,6 +239,31 @@ def test_click_feature_switches():
     assert info
     assert info.build_cli_command({"case": "upper"}) == ["tool", "--upper"]
     assert info.build_cli_command({"case": "lower"}) == ["tool", "--lower"]
+
+
+class Color(enum.Enum):
+    RED = "red"
+    BLUE = "blue"
+
+
+def test_click_flags_with_a_converted_value():
+    """The callback gets `8`, not the `"8"` of `flag_value`."""
+    click = pytest.importorskip("click")
+
+    @click.command("tool")
+    @click.option("--max", "jobs", flag_value="8", type=int)
+    @click.option("--here", "folder", flag_value=".", type=click.Path(path_type=pathlib.Path))
+    @click.option("--red", "color", flag_value="RED", type=click.Choice(Color))
+    @click.option("--blue", "color", flag_value="blue", type=Color)
+    def cli(jobs: int, folder: pathlib.Path, color: Color) -> None: ...
+
+    info = get_cmd_info(cli)
+    assert info
+    assert info.build_cli_command({"jobs": 8}) == ["tool", "--max"]
+    assert info.build_cli_command({"jobs": 4}) == ["tool"]
+    assert info.build_cli_command({"folder": pathlib.Path()}) == ["tool", "--here"]
+    assert info.build_cli_command({"color": Color.RED}) == ["tool", "--red"]
+    assert info.build_cli_command({"color": Color.BLUE}) == ["tool", "--blue"]
 
 
 def test_flag_with_a_negative_form_only():

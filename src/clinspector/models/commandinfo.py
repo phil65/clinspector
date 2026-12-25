@@ -1,5 +1,6 @@
 import argparse
 import dataclasses
+import enum
 import os
 import subprocess
 from typing import TYPE_CHECKING, Any
@@ -28,15 +29,22 @@ def _is_open_ended(p: Param) -> bool:
     return not _is_positional(p) and p.nargs in (-1, "*", "+", argparse.REMAINDER)
 
 
+def _is_flag_value(value: Any, flag_value: Any) -> bool:
+    """Whether `value` is `flag_value`, also if converted (`type=int`, a path, an enum)."""
+    if isinstance(value, enum.Enum) and flag_value in (value.name, value.value):
+        return True
+    return bool(value == flag_value) or str(value) == str(flag_value)
+
+
 def _stores_value(p: Param, value: Any, shared_name: bool) -> bool:
     """Whether giving the flag `p` sets its parameter to `value`."""
     if shared_name:  # feature switches (`--upper` / `--lower`) and `--x` / `--no-x` pairs
-        return bool(value == p.flag_value)
+        return _is_flag_value(value, p.flag_value)
     if p.flag_value is False and p.default is True:  # inverted flag (`--no-cache`)
         return not value
     if isinstance(p.flag_value, bool):  # also False if unknown (e.g. a parsed help text)
         return bool(value)
-    return value is True or bool(value == p.flag_value)
+    return value is True or _is_flag_value(value, p.flag_value)
 
 
 def _option_parts(p: Param, value: Any, shared_name: bool) -> list[str]:
