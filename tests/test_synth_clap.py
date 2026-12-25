@@ -1,11 +1,18 @@
 import enum
+import importlib
+import importlib.metadata
 import pathlib
 import sys
+import types
 import typing
 
 import pytest
 
 from clinspector.synthesis.synth_clap import SCHEMA_VERSION, export_from_help, export_manifest
+
+
+if typing.TYPE_CHECKING:
+    from collections.abc import Callable
 
 
 class _Color(enum.StrEnum):
@@ -209,8 +216,6 @@ def test_export_entrypoint_errors():
 
 
 def test_discover_cli_object(app_module: pathlib.Path):
-    import importlib
-
     from clinspector.synthesis.synth_clap import _discover_cli_object
 
     module = importlib.import_module("clap_test_app")
@@ -256,6 +261,8 @@ Context = type("Context", (), {})  # named like click's / typer's Context
         (list[int], "raw"),
         (list, None),  # bare containers: passthrough
         (typing.Literal["a", "b"], "raw"),
+        (typing.Literal[1, 2], None),
+        (tuple[int, int], None),
         (typing.Annotated[int, "meta"], "raw"),
         (pathlib.Path, "path"),
         (pathlib.Path | None, "path"),
@@ -338,3 +345,359 @@ def test_flag_value_that_is_no_json_passes_through():
     manifest = export_manifest(cmd, name="constrained")
     assert manifest["command"]["dispatch"]["mode"] == "passthrough"
     assert "shout" in manifest["command"]["dispatch"]["reason"]
+
+
+type ModuleFactory = Callable[[str], types.ModuleType]
+
+
+@pytest.fixture
+def load_app(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> ModuleFactory:
+    """Import a module with an app, so that its functions are top-level importable."""
+
+    def load(source: str) -> types.ModuleType:
+        (tmp_path / "clap_loaded_app.py").write_text(source, encoding="utf-8")
+        monkeypatch.syspath_prepend(str(tmp_path))
+        monkeypatch.delitem(sys.modules, "clap_loaded_app", raising=False)
+        return importlib.import_module("clap_loaded_app")
+
+    return load
+
+
+def _dispatches(app: object) -> dict[str, str]:
+    """Return the reason to pass through, or `direct`, for each subcommand."""
+    subcommands = export_manifest(app, name="tool")["command"]["subcommands"]
+    dispatches = {name: cmd["dispatch"] for name, cmd in subcommands.items()}
+    return {name: d.get("reason", d["mode"]) for name, d in dispatches.items()}
+
+
+_CONVERTED = "value of parameter 'value' is converted or validated by the framework"
+_DYNAMIC_DEFAULT = "default of parameter 'value' is not JSON-serializable"
+_OTHER_CHOICES = "choices of parameter 'value' are not the enum values"
+
+_CLICK_MODULE = """
+import enum
+import pathlib
+
+import click
+
+
+class Color(enum.Enum):
+    RED = "r"
+
+
+class Hex(click.ParamType):
+    name = "hex"
+
+    def convert(self, value, param, ctx):
+        return int(value, 16)
+
+
+def show(value): ...
+
+
+def show_path(value: pathlib.Path): ...
+
+
+TYPES = {
+    "string": click.STRING,
+    "integer": click.INT,
+    "choice": click.Choice(["a", "b"]),
+    "path": click.Path(),
+    "existing-path": click.Path(exists=True),
+    "converted-path": click.Path(path_type=pathlib.Path),
+    "custom": Hex(),
+    "file": click.File(),
+    "enum": click.Choice(Color),
+}
+app = click.Group(commands=[
+    click.Command(name, callback=show, params=[click.Option(["--value"], type=type_)])
+    for name, type_ in TYPES.items()
+])
+path = click.Option(["--value"], type=click.Path(path_type=pathlib.Path))
+app.add_command(click.Command("annotated-path", callback=show_path, params=[path]))
+dynamic = click.Option(["--value"], default=lambda: "x")
+app.add_command(click.Command("dynamic-default", callback=show, params=[dynamic]))
+"""
+
+
+def test_click_types_that_convert_or_validate_pass_through(load_app: ModuleFactory):
+    pytest.importorskip("click")
+    assert _dispatches(load_app(_CLICK_MODULE).app) == {
+        "string": "direct",
+        "integer": "direct",
+        "choice": "direct",
+        "path": "direct",
+        "existing-path": _CONVERTED,
+        "converted-path": _CONVERTED,
+        "custom": _CONVERTED,
+        "file": _CONVERTED,
+        "enum": _CONVERTED,
+        "annotated-path": "direct",
+        "dynamic-default": _DYNAMIC_DEFAULT,
+    }
+
+
+_TYPER_MODULE = """
+import enum
+from pathlib import Path
+from typing import Annotated
+
+import typer
+
+
+class Color(enum.Enum):
+    RED = "r"
+
+
+class Mixed(enum.Enum):
+    NAME = "name"
+    NUMBER = 2
+
+
+app = typer.Typer()
+
+
+@app.command()
+def plain(value: Path, color: Color = Color.RED, n: Annotated[int, typer.Option(min=1)] = 1): ...
+
+
+@app.command()
+def existing(value: Annotated[Path, typer.Argument(exists=True)]): ...
+
+
+@app.command()
+def resolved(value: Annotated[Path, typer.Argument(resolve_path=True)]): ...
+
+
+@app.command()
+def parsed(value: Annotated[str, typer.Option(parser=str.upper)] = "a"): ...
+
+
+@app.command()
+def factory(value: Annotated[str, typer.Option(default_factory=lambda: "made")]): ...
+
+
+@app.command()
+def mixed(value: Mixed = Mixed.NAME): ...
+"""
+
+
+def test_typer_parameters_that_convert_or_validate_pass_through(load_app: ModuleFactory):
+    pytest.importorskip("typer")
+    assert _dispatches(load_app(_TYPER_MODULE).app) == {
+        "plain": "direct",
+        "existing": _CONVERTED,
+        "resolved": _CONVERTED,
+        "parsed": _CONVERTED,
+        "factory": _DYNAMIC_DEFAULT,
+        "mixed": _OTHER_CHOICES,
+    }
+
+
+_CYCLOPTS_MODULE = """
+import enum
+from typing import Annotated
+
+from cyclopts import App, Group, Parameter
+from cyclopts.validators import MutuallyExclusive, Number
+
+
+class Color(enum.Enum):
+    RED = "r"
+
+
+def check(*args, **kwargs): ...
+
+
+app = App(name="tool")
+configured = App(name="tool", config=check)
+exclusive = Group("Exclusive", validator=MutuallyExclusive())
+
+
+@configured.command
+@app.command
+def plain(value: Annotated[int, Parameter(validator=Number(gte=1))] = 1): ...
+
+
+@app.command
+def even(value: Annotated[int, Parameter(validator=Number(modulo=2))] = 2): ...
+
+
+@app.command
+def validated(value: Annotated[int, Parameter(validator=check)] = 1): ...
+
+
+@app.command
+def converted(value: Annotated[int, Parameter(converter=check)] = 1): ...
+
+
+@app.command
+def grouped(value: Annotated[int, Parameter(group=exclusive)] = 1): ...
+
+
+@app.command(validator=check)
+def command(value: int = 1): ...
+
+
+@app.command
+def color(value: Color = Color.RED): ...
+"""
+
+
+def test_cyclopts_parameters_that_convert_or_validate_pass_through(load_app: ModuleFactory):
+    pytest.importorskip("cyclopts")
+    module = load_app(_CYCLOPTS_MODULE)
+    assert _dispatches(module.app) == {
+        "plain": "direct",
+        "even": _CONVERTED,
+        "validated": _CONVERTED,
+        "converted": _CONVERTED,
+        "grouped": "parameters are validated by the framework",
+        "command": "parameters are validated by the framework",
+        "color": _OTHER_CHOICES,
+    }
+    assert _dispatches(module.configured) == {"plain": "values can come from the config of the app"}
+
+
+_TYPER_CALLBACK_MODULE = """
+from typing import Annotated
+
+import typer
+
+
+def upper(value: str) -> str:
+    return value.upper()
+
+
+Upper = Annotated[str, typer.Option(callback=upper)]
+app = typer.Typer()
+nameless = typer.Typer()
+
+
+@app.command()
+def Shout(value: Upper = "a"): ...
+
+
+@nameless.command()
+def nested(value: Upper = "a"): ...
+
+
+@nameless.command()
+def Snake_Case(value: str = "a"): ...
+
+
+app.add_typer(nameless)
+"""
+
+
+def test_typer_option_callbacks_are_found_under_the_final_command_name(load_app: ModuleFactory):
+    pytest.importorskip("typer")
+    assert _dispatches(load_app(_TYPER_CALLBACK_MODULE).app) == {
+        "shout": "option has parameter callback",
+        "nested": "option has parameter callback",
+        "snake-case": "direct",
+    }
+
+
+def test_export_manifest_click_context_settings():
+    click = pytest.importorskip("click")
+    settings = {"ignore_unknown_options": True}
+    group = click.Group(
+        commands=[
+            click.Command("run", context_settings=settings),
+            click.Command("extra", context_settings={"allow_extra_args": True}),
+            click.Command("plain"),
+        ]
+    )
+    command = export_manifest(group, name="tool")["command"]
+    keys = ("ignore_unknown_options", "allow_extra_args")
+    assert {n: [c[k] for k in keys] for n, c in command["subcommands"].items()} == {
+        "run": [True, False],
+        "extra": [False, True],
+        "plain": [False, False],
+    }
+    assert [command[k] for k in keys] == [False, False]
+
+
+_ENTRYPOINT_MODULE = """
+import sys
+
+import click
+
+STATE = {}
+
+
+def show(): ...
+
+
+app = click.Command("show", callback=show)
+
+
+def calls_app():
+    'Run the app.'
+    app()
+
+
+def returns_app():
+    return app()
+
+
+def exits_with_app():
+    sys.exit(app())
+
+
+def raises_app() -> None:
+    raise SystemExit(app())
+
+
+def sets_up():
+    STATE["configured"] = True
+    app()
+
+
+def passes_arguments():
+    app(obj=STATE)
+
+
+def handles_errors():
+    try:
+        app()
+    except ValueError:
+        sys.exit(7)
+"""
+
+
+@pytest.mark.parametrize("app_spec", [None, "clap_loaded_app:app"])
+@pytest.mark.parametrize(
+    ("attr", "direct"),
+    [
+        ("app", True),
+        ("calls_app", True),
+        ("returns_app", True),
+        ("exits_with_app", True),
+        ("raises_app", True),
+        ("sets_up", False),
+        ("passes_arguments", False),
+        ("handles_errors", False),
+    ],
+)
+def test_entrypoint_with_own_code_passes_through(
+    load_app: ModuleFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    attr: str,
+    direct: bool,
+    app_spec: str | None,
+):
+    from clinspector.synthesis.synth_clap import export_entrypoint
+
+    pytest.importorskip("click")
+    load_app(_ENTRYPOINT_MODULE)
+    entry_point = importlib.metadata.EntryPoint(
+        "clap-demo", f"clap_loaded_app:{attr}", "console_scripts"
+    )
+    monkeypatch.setattr(importlib.metadata, "entry_points", lambda **_: [entry_point])
+    dispatch = export_entrypoint("clap-demo", app_spec=app_spec)["command"]["dispatch"]
+    if direct:
+        assert dispatch["mode"] == "direct"
+    else:
+        assert dispatch == {"mode": "passthrough", "reason": "entry point runs its own code"}

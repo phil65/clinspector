@@ -7,6 +7,8 @@ The manifest contains everything the native Rust `clapshim` binary needs to:
   lossless pass-through `exec` of the original Python entrypoint.
 """
 
+from annotationlib import Format
+from dataclasses import dataclass, field
 import dis
 import enum
 import importlib
@@ -18,6 +20,7 @@ import pathlib
 import shutil
 import subprocess
 import sys
+from types import CodeType
 from typing import TYPE_CHECKING, Any, Union, get_args, get_origin
 
 from clinspector.introspect import get_cmd_info
@@ -36,6 +39,19 @@ SCHEMA_VERSION = 1
 _JSON_PRIMITIVES = (str, int, float, bool, type(None))
 _DIRECT_SIMPLE_TYPES = (str, int, float, bool)
 _PASSTHROUGH_PARAM_TYPE_NAMES = {"Context", "CallbackParam", "IO", "Input", "Output"}
+# Click types whose values clapshim checks and converts itself
+_PLAIN_CLICK_TYPES = {
+    "StringParamType",
+    "UnprocessedParamType",
+    "IntParamType",
+    "FloatParamType",
+    "BoolParamType",
+    "IntRange",
+    "FloatRange",
+}
+# Bodies of entry point functions that only call the app
+_APP_CALLS = ("{0}()", "return {0}()", "sys.exit({0}())", "raise SystemExit({0}())")
+_CONTEXT_SETTINGS = ("ignore_unknown_options", "allow_extra_args")
 
 
 def _json_safe(value: Any) -> Any:
@@ -81,7 +97,7 @@ def _coercion_for_annotation(annotation: Any) -> str | None:  # noqa: PLR0911
             return _coercion_for_annotation(args[0])
     inner = _unwrap_optional(annotation)
     inner_origin = get_origin(inner)
-    if inner_origin is list or inner_origin is tuple:
+    if inner_origin is list:  # a tuple would arrive as a list
         args = get_args(inner)
         if not args:
             return "raw"
@@ -90,7 +106,7 @@ def _coercion_for_annotation(annotation: Any) -> str | None:  # noqa: PLR0911
             return None
         return "raw" if item_coercion == "raw" else f"list:{item_coercion}"
     if str(inner_origin) == "typing.Literal":
-        return "raw"
+        return "raw" if all(isinstance(a, str) for a in get_args(inner)) else None
     if inner in _DIRECT_SIMPLE_TYPES:
         return "raw"
     if isinstance(inner, type):
@@ -118,7 +134,15 @@ def _is_importable_callable(fn: Callable[..., Any]) -> bool:
     return obj is fn
 
 
-type _CommandExtra = tuple[Callable[..., Any] | None, bool, dict[str, str]]
+@dataclass(frozen=True, slots=True)
+class _CommandExtra:
+    """What the framework's own command object tells beyond its `CommandInfo`."""
+
+    callback: Callable[..., Any] | None = None
+    passthrough_reason: str | None = None
+    """Why the framework has to parse the parameters, if clapshim can't do it."""
+    param_headings: dict[str, str] = field(default_factory=dict)
+    context_settings: dict[str, bool] = field(default_factory=dict)
 
 
 def _extract_param_headings(cmd: Any) -> dict[str, str]:
@@ -133,76 +157,137 @@ def _extract_param_headings(cmd: Any) -> dict[str, str]:
     return headings
 
 
-def _unwrap_typer_callbacks(instance: Any) -> dict[tuple[str, ...], _CommandExtra]:
-    """Map command path tuples to `(callback, has_param_callbacks, param_headings)`."""
+def _collect_command_extras(
+    instance: Any, info: CommandInfo
+) -> dict[tuple[str, ...], _CommandExtra]:
+    """Map command path tuples to details of the Typer, Click or Cyclopts command."""
     result: dict[tuple[str, ...], _CommandExtra] = {}
-    # Handle Typer instances via `typer.main.get_command` + registered commands
-    typer_cmds = getattr(instance, "registered_commands", None)
-    typer_groups = getattr(instance, "registered_groups", None)
-    if typer_cmds is not None and typer_groups is not None:
-        _collect_typer_callbacks(instance, (), result)
-        return result
-    # Handle Click Command / Group directly
-    if hasattr(instance, "params") and hasattr(instance, "get_params"):
-        _collect_click_callbacks(instance, (), result)
+    if hasattr(instance, "registered_commands") and hasattr(instance, "registered_groups"):
+        from typer.main import get_command
+
+        _collect_click_extras(get_command(instance), (), result)
+    elif hasattr(instance, "params") and hasattr(instance, "get_params"):
+        _collect_click_extras(instance, (), result)
+    elif hasattr(instance, "assemble_argument_collection"):
+        _collect_cyclopts_extras(instance, info, (), result)
     return result
 
 
-def _collect_typer_callbacks(
-    app: Any,
-    prefix: tuple[str, ...],
-    out: dict[tuple[str, ...], _CommandExtra],
-) -> None:
-    try:
-        from typer.main import get_command
-
-        click_cmd = get_command(app)
-    except Exception:  # noqa: BLE001
-        click_cmd = None
-
-    root_cb = getattr(getattr(app, "registered_callback", None), "callback", None)
-    root_has_param_cb = _click_cmd_has_param_callbacks(click_cmd)
-    out[prefix] = (root_cb, root_has_param_cb, _extract_param_headings(click_cmd))
-
-    click_subcommands = getattr(click_cmd, "commands", {}) if click_cmd is not None else {}
-    for cmd_info in getattr(app, "registered_commands", []):
-        cb = cmd_info.callback
-        name = cmd_info.name or (cb.__name__.replace("_", "-") if cb else "")
-        if not name:
-            continue
-        sub_click = click_subcommands.get(name)
-        out[(*prefix, name)] = (
-            cb,
-            _click_cmd_has_param_callbacks(sub_click),
-            _extract_param_headings(sub_click),
-        )
-
-    for grp_info in getattr(app, "registered_groups", []):
-        if grp_info.typer_instance is None:
-            continue
-        grp_name = grp_info.name or getattr(grp_info.typer_instance.info, "name", None) or ""
-        if grp_name:
-            _collect_typer_callbacks(grp_info.typer_instance, (*prefix, grp_name), out)
-
-
-def _collect_click_callbacks(
+def _collect_click_extras(
     cmd: Any,
     prefix: tuple[str, ...],
     out: dict[tuple[str, ...], _CommandExtra],
 ) -> None:
-    out[prefix] = (
-        getattr(cmd, "callback", None),
-        _click_cmd_has_param_callbacks(cmd),
-        _extract_param_headings(cmd),
+    subcommands = getattr(cmd, "commands", None)
+    settings = getattr(cmd, "context_settings", None) or {}
+    reasons = (_click_param_passthrough_reason(p, cmd) for p in getattr(cmd, "params", []))
+    out[prefix] = _CommandExtra(
+        callback=getattr(cmd, "callback", None),
+        passthrough_reason=next((r for r in reasons if r), None),
+        param_headings=_extract_param_headings(cmd),
+        context_settings={
+            # groups always allow extra arguments: the subcommand and its arguments
+            name: bool(settings.get(name, subcommands is None and getattr(cmd, name, False)))
+            for name in _CONTEXT_SETTINGS
+        },
     )
-    for name, sub in getattr(cmd, "commands", {}).items():
-        _collect_click_callbacks(sub, (*prefix, name), out)
+    for name, sub in (subcommands or {}).items():
+        _collect_click_extras(sub, (*prefix, name), out)
 
 
-def _click_cmd_has_param_callbacks(cmd: Any) -> bool:
-    if cmd is None:
+def _click_param_passthrough_reason(p: Any, cmd: Any) -> str | None:
+    if getattr(p, "callback", None) is not None:
+        return "option has parameter callback"
+    if descriptor := getattr(p, "type_descriptor", None):  # typer >= 0.29
+        info = descriptor.parameter_info
+        plain = info.parser is None and info.path_type is None and not _has_path_checks(info)
+    else:
+        plain = _is_plain_click_type(p.type)
+        if plain and getattr(p.type, "type", None) not in {None, str}:
+            # `path_type=Path`: clapshim converts according to the annotation
+            plain = _is_annotated(cmd.callback, p.name)
+    if plain:
+        return None
+    return f"value of parameter '{p.name}' is converted or validated by the framework"
+
+
+def _is_annotated(fn: Callable[..., Any], name: str) -> bool:
+    try:
+        return name in inspect.get_annotations(inspect.unwrap(fn), format=Format.FORWARDREF)
+    except Exception:  # noqa: BLE001
         return False
-    return any(getattr(p, "callback", None) is not None for p in getattr(cmd, "params", []))
+
+
+def _is_plain_click_type(click_type: Any) -> bool:
+    cls = type(click_type)
+    if cls.__module__.partition(".")[0] not in {"click", "typer"}:
+        return False
+    if cls.__name__ == "Choice":  # click passes the choice itself, clapshim its name
+        return all(type(c) is str for c in click_type.choices)
+    if cls.__name__ in {"Path", "TyperPath"}:
+        return not _has_path_checks(click_type)
+    return cls.__name__ in _PLAIN_CLICK_TYPES
+
+
+def _has_path_checks(info: Any) -> bool:
+    """Whether a click `Path` type (or typer's options for one) does more than convert."""
+    return (
+        info.exists
+        or not info.file_okay
+        or not info.dir_okay
+        or info.writable
+        or info.resolve_path
+        or getattr(info, "executable", False)
+    )
+
+
+def _collect_cyclopts_extras(
+    app: Any,
+    info: CommandInfo,
+    prefix: tuple[str, ...],
+    out: dict[tuple[str, ...], _CommandExtra],
+    *,
+    has_config: bool = False,
+) -> None:
+    has_config = has_config or bool(app.config)  # subcommands inherit it
+    out[prefix] = _CommandExtra(
+        callback=app.default_command,
+        passthrough_reason="values can come from the config of the app"
+        if has_config
+        else _cyclopts_passthrough_reason(app),
+    )
+    for name, sub_info in info.subcommands.items():
+        try:
+            _collect_cyclopts_extras(
+                app[name], sub_info, (*prefix, name), out, has_config=has_config
+            )
+        except Exception:  # noqa: BLE001 (e.g. a lazy command that can't be imported)
+            continue
+
+
+def _cyclopts_passthrough_reason(app: Any) -> str | None:
+    if app.default_command is None:
+        return None
+    arguments = app.assemble_argument_collection()
+    if app.validator or any(group.validator for group in arguments.groups):
+        return "parameters are validated by the framework"
+    for argument in arguments:
+        parameter = argument.parameter
+        if parameter.converter is not None or not _is_exported_range(parameter.validator):
+            name = argument.field_info.name
+            return f"value of parameter '{name}' is converted or validated by the framework"
+    return None
+
+
+def _is_exported_range(validators: Any) -> bool:
+    """Whether cyclopts validators are nothing but one range, which the manifest contains."""
+    from cyclopts.validators import Number
+
+    if not validators:
+        return True
+    return (
+        len(validators) == 1 and isinstance(validators[0], Number) and validators[0].modulo is None
+    )
 
 
 def _passthrough(reason: str) -> dict[str, Any]:
@@ -213,19 +298,19 @@ def _analyze_direct_dispatch(  # noqa: PLR0911
     cmd_info: CommandInfo,
     callback: Callable[..., Any] | None,
     *,
-    has_param_callbacks: bool,
+    framework_reason: str | None,
     ancestor_has_callback: bool,
-    allow_direct: bool,
+    passthrough_reason: str | None,
 ) -> dict[str, Any]:
     """Decide whether `cmd_info` can be dispatched directly or must pass through."""
-    if not allow_direct:
-        return _passthrough("disabled via --no-direct")
+    if passthrough_reason:
+        return _passthrough(passthrough_reason)
     if cmd_info.subcommands:
         return _passthrough("group command")
     if ancestor_has_callback:
         return _passthrough("parent group has callback or stateful options")
-    if has_param_callbacks:
-        return _passthrough("option has parameter callback")
+    if framework_reason:
+        return _passthrough(framework_reason)
     if callback is None:
         return _passthrough("command has no callback")
 
@@ -247,6 +332,8 @@ def _analyze_direct_dispatch(  # noqa: PLR0911
         seen_names.add(p.name)
         if _is_value_flag(p) and p.flag_value is not None and _json_safe(p.flag_value) is None:
             return _passthrough(f"flag value of option '{p.name}' is not JSON-serializable")
+        if p.default is not None and _json_safe(p.default) is None:  # e.g. a default factory
+            return _passthrough(f"default of parameter '{p.name}' is not JSON-serializable")
 
     try:
         sig = inspect.signature(unwrapped)
@@ -254,7 +341,7 @@ def _analyze_direct_dispatch(  # noqa: PLR0911
     except Exception:  # noqa: BLE001
         return _passthrough("could not inspect callback signature")
 
-    param_names = {p.name for p in cmd_info.params if not is_help_param(p)}
+    params = {p.name: p for p in cmd_info.params if not is_help_param(p)}
     coercions: dict[str, str] = {}
     for pname, sig_param in sig.parameters.items():
         if sig_param.kind in {
@@ -262,12 +349,14 @@ def _analyze_direct_dispatch(  # noqa: PLR0911
             inspect.Parameter.VAR_KEYWORD,
         }:
             return _passthrough(f"variadic parameter '{pname}'")
-        if pname not in param_names:
+        if pname not in params:
             return _passthrough(f"extra framework parameter '{pname}'")
         ann = annotations.get(pname, sig_param.annotation)
         tag = _coercion_for_annotation(ann)
         if tag is None:
             return _passthrough(f"unsupported type on parameter '{pname}'")
+        if "enum:" in tag and not _accepts_choices(ann, params[pname].choices):
+            return _passthrough(f"choices of parameter '{pname}' are not the enum values")
         if tag != "raw":
             coercions[pname] = tag
 
@@ -277,6 +366,14 @@ def _analyze_direct_dispatch(  # noqa: PLR0911
         "qualname": unwrapped.__qualname__,
         "coercions": coercions,
     }
+
+
+def _accepts_choices(annotation: Any, choices: list[str] | None) -> bool:
+    """Whether calling the enum class of `annotation` with the choices (strings) works."""
+    while args := get_args(annotation):  # Annotated, Optional, list
+        annotation = next(a for a in args if a is not type(None))
+    values = [member.value for member in annotation]
+    return all(c in values for c in choices or ())
 
 
 def _is_value_flag(p: Param) -> bool:
@@ -368,26 +465,28 @@ def _command_to_manifest(
     cmd: CommandInfo,
     *,
     path: tuple[str, ...],
-    extra_callbacks: dict[tuple[str, ...], _CommandExtra],
+    extras: dict[tuple[str, ...], _CommandExtra],
     ancestor_has_callback: bool,
-    allow_direct: bool,
+    passthrough_reason: str | None,
     watched: set[pathlib.Path],
 ) -> dict[str, Any]:
-    cb_override, has_param_cb, param_headings = extra_callbacks.get(path, (None, False, {}))
-    callback = cb_override if cb_override is not None else cmd.callback
+    extra = extras.get(path)
+    if extra is None:  # other frameworks, or a command which isn't there until it's looked up
+        extra = _CommandExtra(passthrough_reason="command is loaded lazily" if extras else None)
+    callback = extra.callback if extra.callback is not None else cmd.callback
     _collect_source_file(callback, watched)
 
     params = [
-        _param_to_manifest(p, help_heading=param_headings.get(p.name))
+        _param_to_manifest(p, help_heading=extra.param_headings.get(p.name))
         for p in cmd.params
         if not is_help_param(p)
     ]
     dispatch = _analyze_direct_dispatch(
         cmd,
         callback,
-        has_param_callbacks=has_param_cb,
+        framework_reason=extra.passthrough_reason,
         ancestor_has_callback=ancestor_has_callback,
-        allow_direct=allow_direct,
+        passthrough_reason=passthrough_reason,
     )
     has_stateful_params = any(p["expose_value"] and not p["is_eager"] for p in params)
     has_own_callback = callback is not None and not _is_noop_callback(callback)
@@ -399,9 +498,9 @@ def _command_to_manifest(
         sub_name: _command_to_manifest(
             sub_cmd,
             path=(*path, sub_name),
-            extra_callbacks=extra_callbacks,
+            extras=extras,
             ancestor_has_callback=child_ancestor_cb,
-            allow_direct=allow_direct,
+            passthrough_reason=passthrough_reason,
             watched=watched,
         )
         for sub_name, sub_cmd in cmd.subcommands.items()
@@ -414,6 +513,7 @@ def _command_to_manifest(
         "deprecated": bool(cmd.deprecated),
         "hidden": bool(cmd.hidden),
         "has_callback": has_own_callback,
+        **extra.context_settings,
         "dispatch": dispatch,
         "params": params,
         "subcommands": subcommands,
@@ -429,6 +529,7 @@ def export_manifest(
     entrypoint_module: str = "",
     entrypoint_attr: str = "",
     allow_direct: bool = True,
+    passthrough_reason: str | None = None,
     extra_watched: list[pathlib.Path] | None = None,
 ) -> dict[str, Any]:
     """Export a CLI object (Typer, Click, Cleo, Cappa, Cyclopts, argparse) as a manifest dict.
@@ -441,6 +542,7 @@ def export_manifest(
         entrypoint_module: Importable module of the console script entrypoint.
         entrypoint_attr: Callable attribute on `entrypoint_module`.
         allow_direct: Whether eligible leaf commands may use direct lazy dispatch.
+        passthrough_reason: If given, no command uses direct dispatch, for this reason.
         extra_watched: Additional source files to watch for mtime staleness checks.
 
     Returns:
@@ -458,13 +560,14 @@ def export_manifest(
     info.name = cmd_name
 
     watched: set[pathlib.Path] = set(extra_watched or [])
-    extra_callbacks = _unwrap_typer_callbacks(instance)
+    if not allow_direct:
+        passthrough_reason = "disabled via --no-direct"
     command_dict = _command_to_manifest(
         info,
         path=(),
-        extra_callbacks=extra_callbacks,
+        extras=_collect_command_extras(instance, info),
         ancestor_has_callback=False,
-        allow_direct=allow_direct,
+        passthrough_reason=passthrough_reason,
         watched=watched,
     )
 
@@ -517,6 +620,30 @@ def _discover_cli_object(obj: Any, module: Any) -> Any | None:
         if get_cmd_info(candidate) is not None:
             return candidate
     return None
+
+
+def _only_calls(fn: Any, app: Any) -> bool:
+    """Whether an entry point is the app itself, or a function which does nothing but call it."""
+    if fn is app:
+        return True
+    code = getattr(fn, "__code__", None)
+    if not isinstance(code, CodeType):
+        return False
+    body = _instructions(code)
+    names = [name for name in code.co_names if fn.__globals__.get(name) is app]
+    for name in names:
+        for statement in _APP_CALLS:
+            source = compile(f"def main(): {statement.format(name)}", "<app call>", "exec")
+            template = next(c for c in source.co_consts if isinstance(c, CodeType))
+            if body == _instructions(template):
+                return True
+    return False
+
+
+def _instructions(code: CodeType) -> list[tuple[str, Any]]:
+    # calls of imported modules (`sys.exit`) have an extra PUSH_NULL
+    skipped = {"NOP", "PUSH_NULL"}
+    return [(i.opname, i.argval) for i in dis.get_instructions(code) if i.opname not in skipped]
 
 
 def _resolve_object_spec(spec: str) -> tuple[Any, str, str, list[pathlib.Path]]:
@@ -701,7 +828,10 @@ def export_entrypoint(
             extra_watched=watched,
         )
 
+    ep_obj: Any = None
     if app_spec:
+        if eps:
+            ep_obj = eps[0].load()
         cli_obj, spec_mod, spec_attr, spec_watched = _resolve_object_spec(app_spec)
         watched.extend(spec_watched)
         if not ep_module:
@@ -753,6 +883,9 @@ def export_entrypoint(
         entrypoint_module=ep_module,
         entrypoint_attr=ep_attr,
         allow_direct=allow_direct,
+        passthrough_reason=None
+        if ep_obj is None or _only_calls(ep_obj, cli_obj)
+        else "entry point runs its own code",
         extra_watched=watched,
     )
 
