@@ -6,7 +6,14 @@ from typing import TYPE_CHECKING, Any, Literal
 import typer
 
 from clinspector.models.commandinfo import is_positional
-from clinspector.synthesis import by_param_name, is_help_param, option_decls, python_name
+from clinspector.synthesis import (
+    by_param_name,
+    is_constant,
+    is_help_param,
+    option_decls,
+    python_name,
+    stored_value,
+)
 
 
 if TYPE_CHECKING:
@@ -39,9 +46,14 @@ def _typer_param(param: Param) -> Any:
             default = 0
         if param.is_flag and not param.count and default is None:
             default = False
+        if is_constant(param) and not param.required:  # see `_create_callback`
+            default = False
+        decls = option_decls(param)
+        if param.is_flag and param.opts and not param.count and stored_value(param) is False:
+            decls = [f" /{o}" for o in param.opts]  # typer's flags store `True` otherwise
         return typer.Option(
             default,
-            *option_decls(param),
+            *decls,
             help=param.help,
             hidden=param.hidden,
             envvar=param.envvar,
@@ -64,7 +76,12 @@ def _create_callback(cmd_info: CommandInfo, handler: Handler | None) -> Callable
         if not is_help_param(p)
     ]
 
+    constants = [p for p in cmd_info.params if is_constant(p)]
+
     def callback(**kwargs: Any) -> Any:
+        for p in constants:  # typer only has flags for bools
+            name = python_name(p)
+            kwargs[name] = stored_value(p) if kwargs[name] else p.default
         return handler(cmd_info, by_param_name(cmd_info, kwargs)) if handler else None
 
     callback.__signature__ = inspect.Signature(params)  # ty: ignore[missing-attribute]

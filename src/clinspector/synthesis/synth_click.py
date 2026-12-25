@@ -4,7 +4,13 @@ import re
 from typing import TYPE_CHECKING, Any
 
 from clinspector.models.commandinfo import is_positional
-from clinspector.synthesis import by_param_name, is_help_param, option_decls, python_name
+from clinspector.synthesis import (
+    by_param_name,
+    is_help_param,
+    option_decls,
+    python_name,
+    stored_value,
+)
 
 
 if TYPE_CHECKING:
@@ -68,6 +74,10 @@ def _create_param(param_info: Param) -> click.Parameter:
             kwargs["count"] = True
         elif param_info.is_flag and not param_info.secondary_opts:
             kwargs["is_flag"] = True
+            if (value := stored_value(param_info)) is not True:
+                kwargs["flag_value"] = value
+                if not isinstance(value, str | int | float):  # click converts items of a list
+                    kwargs.setdefault("type", click.UNPROCESSED)
         return click.Option([python_name(param_info), *option_decls(param_info)], **kwargs)
 
     # It's an argument

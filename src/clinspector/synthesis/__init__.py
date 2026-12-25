@@ -24,6 +24,22 @@ def is_help_param(param: Param) -> bool:
     return param.is_help or (param.is_flag and bool(param.opts) and set(param.opts) <= _HELP_OPTS)
 
 
+def stored_value(param: Param) -> Any:
+    """Return the value the flag `param` stores when given (`True` if it isn't known)."""
+    if not param.opts:  # only `--no-cache`
+        return False
+    return True if param.secondary_opts or param.flag_value is None else param.flag_value
+
+
+def is_constant(param: Param) -> bool:
+    """Whether `param` is a flag that stores another value than a bool."""
+    return (
+        param.is_flag
+        and not (param.count or param.multiple)
+        and not isinstance(stored_value(param), bool)
+    )
+
+
 def option_decls(param: Param) -> list[str]:
     """Return the names of an option as declared in click and typer (`--x/--no-x`)."""
     if not param.opts:

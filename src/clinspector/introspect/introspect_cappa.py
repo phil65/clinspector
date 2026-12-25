@@ -63,6 +63,10 @@ def _get_param_from_arg(arg: Arg[Any]) -> param.Param:
     action = arg.action
     nargs = _nargs(arg.num_args)
     field_name = str(arg.field_name)
+    is_flag = action in _FLAG_ACTIONS or nargs == 0
+    flag_value: bool | None = action in _FLAG_ACTIONS - {ArgAction.store_false, ArgAction.count}
+    if is_flag and action not in _FLAG_ACTIONS:  # an own function returns the value
+        flag_value = None
     metavar = arg.value_name if isinstance(arg.value_name, str) else None
     return param.Param(
         name=field_name,
@@ -71,8 +75,8 @@ def _get_param_from_arg(arg: Arg[Any]) -> param.Param:
         envvar=envvar,
         required=bool(arg.required),
         opts=opts,
-        is_flag=action in _FLAG_ACTIONS,
-        flag_value=action in _FLAG_ACTIONS - {ArgAction.store_false, ArgAction.count},
+        is_flag=is_flag,
+        flag_value=flag_value,
         count=action is ArgAction.count,
         multiple=action in _MULTIPLE_ACTIONS or nargs == -1,
         nargs=nargs,

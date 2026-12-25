@@ -153,3 +153,16 @@ def test_command_aliases():
         "co": True,
         "chk": True,
     }
+
+
+def test_option_without_value_is_a_flag():
+    @cappa.command(name="tool")
+    @dataclass
+    class Fmt:
+        mode: Annotated[str, cappa.Arg(long="--upper", action=lambda: "upper", num_args=0)] = ""
+
+    info = get_cmd_info(Fmt)
+    assert info
+    (param,) = info.params
+    assert param.is_flag
+    assert param.flag_value is None  # only the function knows it
