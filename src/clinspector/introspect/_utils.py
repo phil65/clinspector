@@ -5,9 +5,14 @@ import types
 import typing
 from typing import TYPE_CHECKING, Any
 
+from clinspector.log import get_logger
+
 
 if TYPE_CHECKING:
     from clinspector.models.commandinfo import CommandInfo
+
+
+logger = get_logger(__name__)
 
 
 def usage_width(terminal_width: int | None = None, max_content_width: int | None = None) -> int:
@@ -59,6 +64,52 @@ def first_envvar(envvar: Any) -> str | None:
     if isinstance(envvar, Sequence) and envvar and isinstance(envvar[0], str):
         return envvar[0]
     return None
+
+
+def auto_envvar(param: Any, ctx: Any) -> str | None:
+    """Return the variable click reads for `param` with an `auto_envvar_prefix`.
+
+    Options without a value for the callback (`--help`, `--version`) are left out.
+    """
+    if not (ctx.auto_envvar_prefix and getattr(param, "allow_from_autoenv", False)):
+        return None
+    return f"{ctx.auto_envvar_prefix}_{param.name.upper()}" if param.expose_value else None
+
+
+def visible_help(text: str) -> str:
+    r"""Return the part of a click help text that `--help` shows.
+
+    Click cuts the text at a form feed. Lines with only a `\b` mark paragraphs that keep
+    their line breaks.
+    """
+    lines = text.partition("\f")[0].rstrip().split("\n")
+    return "\n".join(line for line in lines if line.strip(" ") != "\b")
+
+
+def subcommands(command: Any, ctx: Any) -> dict[str, Any]:
+    """Return the subcommands of a click command, `None` for those that can't be loaded.
+
+    Registered commands come first, in their order (`list_commands()` sorts them), followed
+    by those only `list_commands()` knows (lazy groups, `CommandCollection`).
+    """
+    result = dict(getattr(command, "commands", {}))
+    if not hasattr(command, "list_commands"):
+        return result
+    try:
+        listed = command.list_commands(ctx)
+    except Exception:
+        logger.warning("Could not list the subcommands of %r", command.name, exc_info=True)
+        return result
+    for name in listed:
+        try:
+            sub = command.get_command(ctx, name)
+        except Exception:
+            logger.warning("Could not load subcommand %r", name, exc_info=True)
+            result[name] = None
+        else:
+            if sub is not None:
+                result[name] = sub
+    return result
 
 
 _CLICK_TYPE_NAMES = {

@@ -1,6 +1,6 @@
 """Tests for click introspection."""
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -179,3 +179,120 @@ def test_enum_choices_are_the_names_click_accepts():
     info = get_cmd_info(cmd)
     assert info
     assert info.params[0].choices == ["RED", "BLUE"]  # as in `--help`: [RED|BLUE]
+
+
+def test_context_settings():
+    from click.testing import CliRunner
+
+    settings = {
+        "help_option_names": ["-h", "--help"],
+        "auto_envvar_prefix": "MY_APP",
+        "max_content_width": 200,
+    }
+
+    @click.group(context_settings=settings)
+    def tool() -> None: ...
+
+    @tool.command("run-it")
+    @click.option("--name")
+    @click.option("--mode", envvar="MODE")
+    @click.argument("a_long_argument_name")
+    @click.argument("another_long_argument_name")
+    @click.argument("one_more_long_argument_name")
+    def run(**kwargs: str) -> None: ...
+
+    info = get_cmd_info(tool)
+    assert info
+    params = {p.name: p for p in info["run-it"].params if p.name in ("name", "mode")}
+    assert params["name"].envvar == "MY_APP_RUN_IT_NAME"
+    assert params["mode"].envvar == "MODE"
+    help_params = [p for p in info["run-it"].params if "--help" in p.opts]
+    assert [(p.opts, p.envvar) for p in help_params] == [(["-h", "--help"], None)]
+    assert "\n" not in info["run-it"].usage  # the width set by the app
+    # click keeps the help option it creates first: the app has to work like before
+    for args in (["-h"], ["run-it", "-h"]):
+        assert CliRunner().invoke(tool, args).exit_code == 0
+
+
+def test_registered_names_in_usage():
+    from click.testing import CliRunner
+
+    @click.group()
+    def tool() -> None: ...
+
+    @click.command()
+    def list_() -> None: ...
+
+    tool.add_command(list_, "ls")
+
+    @tool.command("MyCmd")
+    def my_cmd() -> None: ...
+
+    @tool.group()
+    @click.argument("repo")
+    def git(repo: str) -> None: ...
+
+    @git.command()
+    @click.argument("remote")
+    def push(remote: str) -> None: ...
+
+    info = get_cmd_info(tool)
+    assert info
+    assert info["ls"].build_cli_command() == ["tool", "ls"]
+    assert info["git"]["push"].usage == "tool git REPO push [OPTIONS] REMOTE"
+    for command, args in (
+        (info["ls"], ["ls"]),
+        (info["MyCmd"], ["MyCmd"]),
+        (info["git"]["push"], ["git", "x", "push"]),
+    ):
+        assert command.name == args[-1]
+        result = CliRunner().invoke(tool, [*args, "--help"], prog_name="tool")
+        assert result.output.splitlines()[0] == f"Usage: {command.usage}"
+
+
+def test_lazy_groups_and_command_collections(caplog: pytest.LogCaptureFixture):
+    class LazyGroup(click.Group):
+        def list_commands(self, ctx: Any) -> list[str]:
+            return [*super().list_commands(ctx), "lazy", "broken", "unknown"]
+
+        def get_command(self, ctx: Any, cmd_name: str) -> Any:
+            if cmd_name == "broken":
+                raise ImportError(cmd_name)
+            if cmd_name == "lazy":
+                return click.Command("lazy", help="Loaded.")
+            return super().get_command(ctx, cmd_name)
+
+    app = LazyGroup("app")
+    app.command("second")(lambda: None)
+    app.command("first")(lambda: None)
+    info = get_cmd_info(app)
+    assert info
+    # registered commands keep their order
+    assert list(info.subcommands) == ["second", "first", "lazy", "broken"]
+    assert info["lazy"].description == "Loaded."
+    assert "Could not load subcommand 'broken'" in caplog.text
+    assert get_cmd_info(app, "lazy") == info["lazy"]
+
+    collection = get_cmd_info(click.CommandCollection("all", sources=[cli, app]))
+    assert collection
+    assert set(collection.subcommands) == {"grp", "first", "second", "lazy", "broken"}
+
+
+def test_group_whose_commands_cannot_be_listed(caplog: pytest.LogCaptureFixture):
+    class Group(click.Group):
+        def list_commands(self, ctx: Any) -> list[str]:
+            return ctx.obj["plugins"]  # only set when the app runs
+
+    app = Group("app")
+    app.command("known")(lambda: None)
+    info = get_cmd_info(app)
+    assert info
+    assert list(info.subcommands) == ["known"]
+    assert "Could not list the subcommands of 'app'" in caplog.text
+
+
+def test_description_ends_at_the_form_feed():
+    cmd = click.Command("cmd", help="Do it.\n\n\b\na\nb\n\f\nInternal notes.")
+    info = get_cmd_info(cmd)
+    assert info
+    assert info.description == "Do it.\n\na\nb"

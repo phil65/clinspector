@@ -1,6 +1,6 @@
 """Tests for typer introspection."""
 
-from typing import Literal
+from typing import Any, Literal
 
 import pytest
 import typer
@@ -158,3 +158,58 @@ def test_enum_choices_are_the_values_typer_accepts() -> None:
     params = {p.name: p for p in get_info(enum_app).params}
     assert params["color"].choices == ["red", "blue"]  # as in `--help`: <red|blue>
     assert params["size"].choices == ["1", "2"]
+
+
+def test_context_settings() -> None:
+    settings = {"help_option_names": ["-h", "--help"], "auto_envvar_prefix": "MY_APP"}
+    app = typer.Typer(name="tool", context_settings=settings)
+    app.callback()(lambda: None)
+
+    @app.command()
+    def run(name: str = "") -> None: ...
+
+    command = typer.main.get_command(app)
+    params = {p.name: p for p in get_info(command, command="run").params}
+    assert params["name"].envvar == "MY_APP_RUN_NAME"
+    assert set(params["help"].opts) == {"-h", "--help"}
+    assert params["help"].envvar is None
+    # typer keeps the help option it creates first: the app has to work like before
+    assert command(["run", "-h"], standalone_mode=False) == 0
+
+
+def test_registered_names_in_usage() -> None:
+    app = typer.Typer(name="tool")
+
+    @app.callback()
+    def main(repo: str) -> None: ...
+
+    @app.command("Push")
+    def push(remote: str) -> None: ...
+
+    info = get_info(app, command="Push")
+    assert info.name == "Push"
+    assert info.usage == "tool {repo} Push [OPTIONS] {remote}"
+
+
+def test_lazy_group() -> None:
+    class LazyGroup(typer.core.TyperGroup):
+        def list_commands(self, ctx: Any) -> list[str]:
+            return [*super().list_commands(ctx), "lazy"]
+
+        def get_command(self, ctx: Any, cmd_name: str) -> Any:
+            if cmd_name == "lazy":
+                return typer.core.TyperCommand("lazy", help="Loaded.")
+            return super().get_command(ctx, cmd_name)
+
+    app = typer.Typer(name="tool", cls=LazyGroup)
+    app.callback()(lambda: None)
+    app.command("eager")(lambda: None)
+    info = get_info(app)
+    assert list(info.subcommands) == ["eager", "lazy"]
+    assert info["lazy"].description == "Loaded."
+
+
+def test_description_ends_at_the_form_feed() -> None:
+    app = typer.Typer()
+    app.command(help="Do it.\n\f\nInternal notes.")(lambda: None)
+    assert get_info(app).description == "Do it."

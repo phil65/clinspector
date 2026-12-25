@@ -1,27 +1,32 @@
 import dataclasses
 import enum
-from typing import Any
-
-import click
+from typing import TYPE_CHECKING, Any
 
 from clinspector.introspect._utils import (
+    auto_envvar,
     click_range,
     first_envvar,
     resolve_command,
+    subcommands,
     type_name,
     usage_width,
+    visible_help,
 )
 from clinspector.models import commandinfo, param
+
+
+if TYPE_CHECKING:
+    import click
 
 
 _PARAM_FIELDS = {f.name for f in dataclasses.fields(param.Param)}
 
 
-def _parse_param(p: click.Parameter) -> param.Param:
+def _parse_param(p: click.Parameter, ctx: click.Context) -> param.Param:
     """Convert a click `Parameter` into a `Param`."""
     dct: dict[str, Any] = {k: v for k, v in p.to_info_dict().items() if k in _PARAM_FIELDS}
     choices = getattr(p.type, "choices", None)
-    dct["envvar"] = first_envvar(p.envvar)
+    dct["envvar"] = first_envvar(p.envvar) or auto_envvar(p, ctx)
     # click accepts (and lists in `--help`) the names of enum members
     dct["choices"] = (
         [c.name if isinstance(c, enum.Enum) else str(c) for c in choices]
@@ -44,15 +49,19 @@ def _parse_param(p: click.Parameter) -> param.Param:
 def parse(
     command: click.Command,
     parent: click.Context | None = None,
+    name: str | None = None,
 ) -> commandinfo.CommandInfo:
     """Get a `CommandInfo` dataclass for given click `Command`.
 
     Args:
         command: The **click** `Command` to get info for.
         parent: The optional parent context
+        name: The name the command is registered with (defaults to its own name)
     """
-    ctx = click.Context(command, parent=parent)
-    subcommands = getattr(command, "commands", {})
+    name = name or command.name or ""
+    # like `make_context()`: the settings contain the names of the help option, which click
+    # creates below and keeps for the command
+    ctx = command.context_class(command, parent=parent, info_name=name, **command.context_settings)
     # a fixed width instead of the terminal's (ctx.make_formatter), for reproducible docs
     formatter = ctx.formatter_class(
         width=usage_width(ctx.terminal_width, ctx.max_content_width),
@@ -60,22 +69,16 @@ def parse(
     )
     pieces = command.collect_usage_pieces(ctx)
     formatter.write_usage(ctx.command_path, " ".join(pieces), prefix="")
-    usage = formatter.getvalue().rstrip("\n")
-    # Generate the full usage string based on parents if any, i.e. `root sub1 sub2 ...`.
-    full_path = []
-    current: click.Context | None = ctx
-    while current is not None:
-        name = current.command.name.lower() if current.command.name else ""
-        full_path.append(name)
-        current = current.parent
-    full_path.reverse()
     return commandinfo.CommandInfo(
-        name=command.name or "",
-        description=command.help or command.short_help or "",
+        name=name,
+        description=visible_help(command.help or command.short_help or ""),
         # a nameless root (typer apps by default) adds no leading space
-        usage=(" ".join(p for p in full_path if p) + usage).strip(),
-        params=[_parse_param(p) for p in command.get_params(ctx)],
-        subcommands={k: parse(v, parent=ctx) for k, v in subcommands.items()},
+        usage=formatter.getvalue().strip(),
+        params=[_parse_param(p, ctx) for p in command.get_params(ctx)],
+        subcommands={
+            n: parse(sub, parent=ctx, name=n) if sub else commandinfo.CommandInfo(name=n)
+            for n, sub in subcommands(command, ctx).items()
+        },
         deprecated=bool(command.deprecated),
         epilog=command.epilog,
         hidden=command.hidden,
