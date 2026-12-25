@@ -9,12 +9,14 @@ The manifest contains everything the native Rust `clapshim` binary needs to:
 
 from annotationlib import Format
 from dataclasses import dataclass, field
+from decimal import Decimal
 import dis
 import enum
 import importlib
 import importlib.metadata
 import inspect
 import json
+import math
 import numbers
 import pathlib
 import shutil
@@ -55,7 +57,12 @@ _CONTEXT_SETTINGS = ("ignore_unknown_options", "allow_extra_args")
 
 
 def _json_safe(value: Any) -> Any:
-    """Convert a Python default value into a JSON-serializable representation."""
+    """Convert a Python default value into a JSON-serializable representation.
+
+    None if there is none, also for lists with such a value.
+    """
+    if isinstance(value, float) and not math.isfinite(value):
+        return None  # `Infinity` and `NaN` aren't JSON
     if value is None or isinstance(value, bool | int | float | str):
         return value
     if isinstance(value, pathlib.PurePath):
@@ -63,7 +70,9 @@ def _json_safe(value: Any) -> Any:
     if isinstance(value, enum.Enum):
         return _json_safe(value.value)
     if isinstance(value, list | tuple):
-        return [_json_safe(v) for v in value]
+        items = [_json_safe(v) for v in value]
+        lost = any(i is None and v is not None for i, v in zip(items, value, strict=True))
+        return None if lost else items
     # Sentinel defaults such as Click's UNSET or Pydantic/Typer OptionInfo objects.
     return None
 
@@ -411,10 +420,13 @@ def _is_value_flag(p: Param) -> bool:
 
 
 def _json_number(value: Any) -> int | float | None:
-    """Return a range bound as a JSON number (cyclopts also allows `Decimal` / `Fraction`)."""
-    if value is None or isinstance(value, int | float):
-        return value
-    return float(value) if isinstance(value, numbers.Real) else None
+    """Return a range bound as a JSON number (cyclopts also allows `Decimal` / `Fraction`).
+
+    An infinite one is no bound.
+    """
+    if not isinstance(value, int) and isinstance(value, numbers.Real | Decimal):
+        value = float(value)
+    return value if isinstance(value, int | float) and math.isfinite(value) else None
 
 
 def _param_to_manifest(p: Param, *, help_heading: str | None = None) -> dict[str, Any]:
@@ -963,7 +975,7 @@ def _cli_main(argv: list[str] | None = None) -> int:
         from_help=args.from_help,
         script_path=args.script_path,
     )
-    encoded = json.dumps(manifest, indent=2) + "\n"
+    encoded = json.dumps(manifest, indent=2, allow_nan=False) + "\n"
     if args.output:
         out_path = pathlib.Path(args.output)
         out_path.parent.mkdir(parents=True, exist_ok=True)
