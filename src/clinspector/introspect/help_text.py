@@ -17,10 +17,10 @@ _USAGE_RE = re.compile(r"^\s*usage:\s*(.*)$", re.IGNORECASE)
 _SECTION_RE = re.compile(r"^(?P<title>[A-Za-z][\w ()/-]*):\s*$")
 # term and help are separated by at least two spaces (or the term is alone on its line)
 _ENTRY_RE = re.compile(r"^(?P<indent>\s+)(?P<term>\S(?:.*?\S)?)(?:\s{2,}(?P<help>\S.*))?$")
-# the panels of typer, rich-click and cyclopts
-_PANEL_TITLE_RE = re.compile(r"^\s*╭─+ (?P<title>\S.*?) ─+╮\s*$")
+# the panels of typer, rich-click and cyclopts (with square corners on old Windows consoles)
+_PANEL_TITLE_RE = re.compile(r"^\s*[╭┌]─+ (?P<title>\S.*?) ─+[╮┐]\s*$")
 _PANEL_ROW_RE = re.compile(r"^\s*│ (?P<row>.*?)\s*│\s*$")
-_PANEL_END_RE = re.compile(r"^\s*╰─+╯\s*$")
+_PANEL_END_RE = re.compile(r"^\s*[╰└]─+[╯┘]\s*$")
 # `<str>`, `<int range> [1<=x<=5]`, `INTEGER RANGE`, `[a|b]`
 _PANEL_TYPE_RE = re.compile(r"(<.+>|[A-Z][A-Z_ ]*)( \[.+\])?|\[[^\]:]+\|[^\]:]+\]")
 _CHOICES_RE = re.compile(r"^[\[{](?P<choices>[^\]}]+[|,][^\]}]+)[\]}]$")
