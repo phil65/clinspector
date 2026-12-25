@@ -7,11 +7,15 @@ from typer.main import get_command
 
 from clinspector.introspect._utils import (
     annotation_type_name,
+    auto_envvar,
     click_range,
     first_envvar,
+    is_help_option,
     resolve_command,
+    subcommands,
     type_name,
     usage_width,
+    visible_help,
 )
 from clinspector.models import commandinfo, param
 
@@ -36,7 +40,7 @@ def _typer_range(p: _click.Parameter, info: Any) -> dict[str, Any]:
     return {"min_value": lo, "max_value": hi, "clamp": bool(getattr(info, "clamp", False))}
 
 
-def _parse_param(p: _click.Parameter) -> param.Param:
+def _parse_param(p: _click.Parameter, ctx: _click.Context) -> param.Param:
     annotation = choices = None
     click_type = getattr(p, "type", None)
     constraints: dict[str, Any] = {}
@@ -64,7 +68,7 @@ def _parse_param(p: _click.Parameter) -> param.Param:
         nargs=p.nargs,
         multiple=p.multiple,
         default=p.default,
-        envvar=first_envvar(p.envvar),
+        envvar=first_envvar(p.envvar) or auto_envvar(p, ctx),
         help=getattr(p, "help", None),
         hidden=getattr(p, "hidden", False),
         is_eager=p.is_eager,
@@ -77,6 +81,7 @@ def _parse_param(p: _click.Parameter) -> param.Param:
         count=opt.count if opt else False,
         # bool or message; typer's bundled click has no parameter deprecation (yet)
         deprecated=bool(getattr(p, "deprecated", False)),
+        is_help=is_help_option(p),
         **constraints,
     )
 
@@ -84,15 +89,19 @@ def _parse_param(p: _click.Parameter) -> param.Param:
 def parse(
     command: _click.Command,
     parent: _click.Context | None = None,
+    name: str | None = None,
 ) -> commandinfo.CommandInfo:
     """Get a `CommandInfo` dataclass for given Typer (vendored click) `Command`.
 
     Args:
         command: The `Command` to get info for.
         parent: The optional parent context
+        name: The name the command is registered with (defaults to its own name)
     """
-    ctx = command.context_class(command, parent=parent)
-    subcommands = getattr(command, "commands", {})
+    name = name or command.name or ""
+    # like `make_context()`: the settings contain the names of the help option, which click
+    # creates below and keeps for the command
+    ctx = command.context_class(command, parent=parent, info_name=name, **command.context_settings)
     # a fixed width instead of the terminal's (ctx.make_formatter), for reproducible docs
     formatter = ctx.formatter_class(
         width=usage_width(ctx.terminal_width, ctx.max_content_width),
@@ -100,22 +109,16 @@ def parse(
     )
     pieces = command.collect_usage_pieces(ctx)
     formatter.write_usage(ctx.command_path, " ".join(pieces), prefix="")
-    usage = formatter.getvalue().rstrip("\n")
-    # Generate the full usage string based on parents if any, i.e. `root sub1 sub2 ...`.
-    full_path = []
-    current: _click.Context | None = ctx
-    while current is not None:
-        name = current.command.name.lower() if current.command.name else ""
-        full_path.append(name)
-        current = current.parent
-    full_path.reverse()
     return commandinfo.CommandInfo(
-        name=command.name or "",
-        description=command.help or command.short_help or "",
+        name=name,
+        description=visible_help(command.help or command.short_help or ""),
         # a nameless root (typer apps by default) adds no leading space
-        usage=(" ".join(p for p in full_path if p) + usage).strip(),
-        params=[_parse_param(p) for p in command.get_params(ctx)],
-        subcommands={k: parse(v, parent=ctx) for k, v in subcommands.items()},
+        usage=formatter.getvalue().strip(),
+        params=[_parse_param(p, ctx) for p in command.get_params(ctx)],
+        subcommands={
+            n: parse(sub, parent=ctx, name=n) if sub else commandinfo.CommandInfo(name=n)
+            for n, sub in subcommands(command, ctx).items()
+        },
         deprecated=bool(command.deprecated),
         epilog=command.epilog,
         hidden=command.hidden,
