@@ -149,7 +149,9 @@ def test_help_option_with_other_names(names: list[str], framework: str):
     (param,) = info.params
     assert set(param.opts) == set(names)
 
-    help_text = synth_argparse.create_parser(info).format_help()
+    parser = synth_argparse.create_parser(info)
+    parser.color = False  # also with FORCE_COLOR, as in CI
+    help_text = parser.format_help()
     assert "-h, --help" in help_text
     assert "--hilfe" not in help_text
     result = CliRunner().invoke(synth_click.create_group(info), ["--help"])
