@@ -102,3 +102,26 @@ def test_num_args():
     assert params["pair"].nargs == 2  # noqa: PLR2004
     assert not params["pair"].multiple
     assert params["level"].nargs == "?"
+
+
+def test_usage_of_nested_subcommands():
+    @cappa.command(name="leaf")
+    @dataclass
+    class Leaf:
+        path: str
+
+    @cappa.command(name="group")
+    @dataclass
+    class Group:
+        cmd: cappa.Subcommands[Leaf]
+
+    @cappa.command(name="root")
+    @dataclass
+    class Root:
+        cmd: cappa.Subcommands[Group]
+
+    info = get_cmd_info(Root)
+    assert info
+    assert info["group"].usage == "root group COMMAND"
+    assert info["group"]["leaf"].usage == "root group leaf PATH"
+    assert info["group"]["leaf"].name == "leaf"

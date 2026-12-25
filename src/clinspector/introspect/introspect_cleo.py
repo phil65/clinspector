@@ -2,6 +2,9 @@
 
 from typing import TYPE_CHECKING
 
+from cleo.exceptions import CleoError
+from cleo.formatters.formatter import Formatter
+
 from clinspector.introspect._utils import resolve_command
 from clinspector.models import commandinfo, param
 
@@ -11,13 +14,21 @@ if TYPE_CHECKING:
     from cleo.commands.command import Command
 
 
+def _plain_text(text: str) -> str:
+    """Remove style tags (`<info>...</info>`), as `--help` does without colors."""
+    try:
+        return Formatter().remove_format(text)
+    except CleoError:  # e.g. an unknown color
+        return text
+
+
 def _parse_command(command: Command, name: str | None = None) -> commandinfo.CommandInfo:
     """Parse a Cleo Command into a CommandInfo object."""
     definition = command.definition
     params = [
         param.Param(
             name=argument.name,
-            help=argument.description or None,
+            help=_plain_text(argument.description) or None,
             default=argument.default,
             required=argument.is_required(),
             param_type_name="argument",
@@ -28,7 +39,7 @@ def _parse_command(command: Command, name: str | None = None) -> commandinfo.Com
     ] + [
         param.Param(
             name=option.name,
-            help=option.description or None,
+            help=_plain_text(option.description) or None,
             default=option.default,
             opts=[f"-{s}" for s in (option.shortcut or "").split("|") if s] + [f"--{option.name}"],
             is_flag=option.is_flag(),
@@ -40,7 +51,7 @@ def _parse_command(command: Command, name: str | None = None) -> commandinfo.Com
     cmd_name = name or command.name or ""
     return commandinfo.CommandInfo(
         name=cmd_name,
-        description=command.description,
+        description=_plain_text(command.description or ""),
         usage=command.synopsis().strip() or cmd_name,
         params=params,
         hidden=command.hidden,
@@ -53,7 +64,9 @@ def parse(app: Application) -> commandinfo.CommandInfo:
     default_cmd_name = app._default_command  # usually "list"
     commands = app.all()  # also resolves lazily loaded commands
     sub_cmds = {
-        n: _parse_command(cmd, name=n) for n, cmd in commands.items() if n != default_cmd_name
+        n: _parse_command(cmd, name=n)
+        for n, cmd in commands.items()
+        if n != default_cmd_name and n not in cmd.aliases
     }
     default_cmd = commands.get(default_cmd_name)
     return commandinfo.CommandInfo(
