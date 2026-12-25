@@ -759,3 +759,40 @@ def test_typer_markup_is_removed_from_help_texts(mode: typing.Literal["rich"] | 
     command = export_manifest(app, name="tool")["command"]
     exported = [command["description"], command["epilog"], *(p["help"] for p in command["params"])]
     assert exported == list(texts.values() if mode else texts)
+
+
+_PYDANTIC_MODULE = """
+from typing import Annotated
+from pydantic import AfterValidator, Field, PositiveInt
+import typer
+
+app = typer.Typer()
+
+@app.command()
+def plain(value: Annotated[str, "Some text", typer.Option()] = "a", n: int = 1): ...
+
+@app.command()
+def validator(value: Annotated[str, AfterValidator(str.upper)] = "a"): ...
+
+@app.command()
+def constraint(value: Annotated[int, typer.Option(), Field(gt=0)] = 1): ...
+
+@app.command()
+def optional(value: PositiveInt | None = None): ...
+
+@app.command()
+def items(value: list[Annotated[str, AfterValidator(str.upper)]] = []): ...
+"""
+
+
+def test_typer_parameters_validated_by_pydantic_pass_through(load_app: ModuleFactory):
+    typer = pytest.importorskip("typer")
+    pytest.importorskip("pydantic")
+    pytest.importorskip("typer._coercion", reason=f"typer {typer.__version__} has no validators")
+    assert _dispatches(load_app(_PYDANTIC_MODULE).app) == {
+        "plain": "direct",
+        "validator": _CONVERTED,
+        "constraint": _CONVERTED,
+        "optional": _CONVERTED,
+        "items": _CONVERTED,
+    }

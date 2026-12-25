@@ -216,7 +216,12 @@ def _click_param_passthrough_reason(p: Any, cmd: Any) -> str | None:
         return "option has parameter callback"
     if descriptor := getattr(p, "type_descriptor", None):  # typer >= 0.29
         info = descriptor.parameter_info
-        plain = info.parser is None and info.path_type is None and not _has_path_checks(info)
+        plain = (
+            info.parser is None
+            and info.path_type is None
+            and not _has_path_checks(info)
+            and not _has_validators(descriptor.validation_annotation)
+        )
     else:
         plain = _is_plain_click_type(p.type)
         if plain and getattr(p.type, "type", None) not in {None, str}:
@@ -225,6 +230,14 @@ def _click_param_passthrough_reason(p: Any, cmd: Any) -> str | None:
     if plain:
         return None
     return f"value of parameter '{p.name}' is converted or validated by the framework"
+
+
+def _has_validators(annotation: Any) -> bool:
+    """Whether an annotation has metadata (`Annotated`) that Typer gives to Pydantic."""
+    metadata = getattr(annotation, "__metadata__", ())
+    if any(not isinstance(m, str) and type(m).__name__ != "Doc" for m in metadata):
+        return True
+    return any(_has_validators(arg) for arg in get_args(annotation))
 
 
 def _is_annotated(fn: Callable[..., Any], name: str) -> bool:
