@@ -1,3 +1,5 @@
+import enum
+
 import pytest
 
 from clinspector.introspect.markdown import get_cmd_markdown
@@ -126,3 +128,28 @@ def test_get_cmd_markdown_dynamic_default():
     text = get_cmd_markdown(cmd)
     assert "**Default:** (dynamic)" in text
     assert "<function" not in text
+
+
+class Level(enum.Enum):
+    LOW = "low"
+    VERY_HIGH = "very high"
+
+
+def test_get_cmd_markdown_enum_defaults():
+    """Enum members show as given on the command line (for click, their names)."""
+    typer = pytest.importorskip("typer")
+    app = typer.Typer()
+
+    @app.command()
+    def run(level: Level = Level.LOW, levels: list[Level] = [Level.LOW, Level.VERY_HIGH]) -> None:  # noqa: B006
+        """Command."""
+
+    @click.command()
+    @click.option("--level", type=click.Choice(Level), default=Level.VERY_HIGH)
+    def cmd(level: Level) -> None:
+        """Command."""
+
+    text = get_cmd_markdown(app)
+    assert "**Default:** low\n" in text
+    assert "**Default:** low, very high\n" in text
+    assert "**Default:** VERY_HIGH\n" in get_cmd_markdown(cmd)

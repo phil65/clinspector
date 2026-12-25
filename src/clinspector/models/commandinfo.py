@@ -17,6 +17,17 @@ def _as_list(value: Any) -> list[Any]:
     return list(value) if isinstance(value, list | tuple) else [value]
 
 
+def value_text(p: Param, value: Any) -> str:
+    """Return `value` as given on the command line: for an enum member, the choice it stands for."""
+    if not isinstance(value, enum.Enum):
+        return str(value)
+    # typer and cappa take the value, click the name, cyclopts the name as `dark-red`
+    texts = (str(value.value), value.name, value.name.lower().replace("_", "-"))
+    if not p.choices:
+        return texts[0]
+    return next((text for text in texts if text in p.choices), str(value))
+
+
 def _is_positional(p: Param) -> bool:
     return not p.is_option or not (p.opts or p.secondary_opts)
 
@@ -66,9 +77,9 @@ def _stores_value(p: Param, value: Any, shared_name: bool) -> bool:
     """Whether giving the flag `p` sets its parameter to `value`."""
     if shared_name:  # feature switches (`--upper` / `--lower`) and `--x` / `--no-x` pairs
         return _is_flag_value(value, p.flag_value)
-    if p.flag_value is False and p.default is True:  # inverted flag (`--no-cache`)
+    if p.flag_value is False:  # inverted flag (`--no-cache`)
         return not value
-    if isinstance(p.flag_value, bool):  # also False if unknown (e.g. a parsed help text)
+    if p.flag_value is None or p.flag_value is True:  # `None` if unknown (e.g. a parsed help text)
         return bool(value)
     return value is True or _is_flag_value(value, p.flag_value)
 
@@ -91,7 +102,7 @@ def _option_parts(p: Param, value: Any, shared_name: bool, opts: list[str]) -> l
         return p.opts[:1] * sum(_stores_value(p, v, shared_name) for v in values)
     if _takes_one_value(p):
         parts: list[str] = []
-        for v in map(str, values):
+        for v in (value_text(p, value) for value in values):
             # cleo doesn't take a separate `-` as value either
             parts += [_joined(p, v)] if v == "-" or _has_dash(v, opts) else [p.opts[0], v]
         return parts
@@ -99,7 +110,7 @@ def _option_parts(p: Param, value: Any, shared_name: bool, opts: list[str]) -> l
     nested = p.multiple and all(isinstance(v, list | tuple) for v in values)
     occurrences = values if nested else [values]
     parts = []
-    for words in ([str(v) for v in occurrence] for occurrence in occurrences):
+    for words in ([value_text(p, v) for v in occurrence] for occurrence in occurrences):
         if len(words) == 1 and _has_dash(words[0], opts):
             parts.append(_joined(p, words[0]))
             continue
@@ -233,8 +244,9 @@ class CommandInfo:
         (`--x/--no-x`) emits the secondary one. Other flags are emitted if they store the
         given value (`Param.flag_value`).
 
-        Values with a leading dash (negative numbers, file names) are passed as
-        `--opt=value`, for arguments all options come first, followed by `--`.
+        Options come before arguments: some commands pass on everything after their first
+        argument (`ssh host ls -l`). Values with a leading dash (negative numbers, file names)
+        are passed as `--opt=value`, for arguments after a `--`.
 
         Args:
             args: Dictionary of parameter name to value mappings
@@ -243,24 +255,36 @@ class CommandInfo:
             List of command parts ready for subprocess execution
 
         Raises:
-            ValueError: If there's no way to pass a value with a leading dash
+            ValueError: If the app has no name, an argument before a given one is missing, or
+                there's no way to pass a value with a leading dash
         """
+        root = self
+        while root._parent:
+            root = root._parent
+        if not root.name:  # the first word would be a subcommand, which can be a program as well
+            msg = "The app has no name, set `name` of its root command to the program's name"
+            raise ValueError(msg)
         args = args or {}
         names = [p.name for p in self.params]
-        parts: list[str] = []  # in the order of the params
         options: list[str] = []
         arguments: list[str] = []
         separate = False
         remainder: Param | None = None  # an `argparse.REMAINDER` given as first argument
         opts = [o for p in self.params if p.is_option for o in (*p.opts, *p.secondary_opts) if o]
+        missing: Param | None = None  # an argument without a value
         for p in self.params:
             value = args.get(p.name)
-            if value is None:
+            if value is None or (_is_positional(p) and not _as_list(value)):
+                if _is_positional(p) or p.allow_positional:
+                    missing = p
                 continue
             if _is_positional(p):
-                new = [str(v) for v in _as_list(value)]
+                if missing and not p.required:  # `missing` would get the value
+                    msg = f"{p.name!r} can't be given without {missing.name!r}, which comes first"
+                    raise ValueError(msg)
+                new = [value_text(p, v) for v in _as_list(value)]
                 is_remainder = p.nargs == argparse.REMAINDER
-                if is_remainder and new and not arguments:
+                if is_remainder and not arguments:
                     remainder = p
                 arguments += new
                 # a remainder takes everything after its first word
@@ -270,13 +294,11 @@ class CommandInfo:
                 options += new
                 # the option would take the arguments following it as well
                 separate |= _is_open_ended(p)
-            parts += new
         if separate and remainder:  # argparse would add the `--` to the values
             msg = f"The values of {remainder.name!r} can't be separated from the options"
             raise ValueError(msg)
-        if separate and arguments:
-            return [*self.full_path, *options, "--", *arguments]
-        return [*self.full_path, *parts]
+        separator = ["--"] if separate and arguments else []
+        return [*self.full_path, *options, *separator, *arguments]
 
     def execute_cli(
         self,
@@ -298,7 +320,8 @@ class CommandInfo:
             Completed process with results
 
         Raises:
-            ValueError: If there's no way to pass a value with a leading dash
+            ValueError: If the app has no name, an argument before a given one is missing, or
+                there's no way to pass a value with a leading dash
             subprocess.CalledProcessError: If check=True and process returns non-zero
         """
         cmd_parts = self.build_cli_command(args)

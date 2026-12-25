@@ -15,9 +15,9 @@ class Param:
     """The default value of the parameter."""
     envvar: str | None = None
     """The environment variable name for this parameter."""
-    flag_value: Any = False
+    flag_value: Any = None
     """Value the flag stores when given (`True` for plain flags; any value for click's
-    `flag_value=...` or argparse's `store_const`)."""
+    `flag_value=...` or argparse's `store_const`), `None` if unknown (e.g. a parsed help text)."""
     help: str | None = None
     """A formatted help text for this parameter."""
     hidden: bool = False

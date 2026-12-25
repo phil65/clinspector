@@ -7,7 +7,7 @@ from typing import Annotated
 
 import pytest
 
-from clinspector import CommandInfo, Param, get_cmd_info
+from clinspector import CommandInfo, Param, get_cmd_info, parse_help_text
 
 
 def _info() -> CommandInfo:
@@ -41,11 +41,12 @@ def test_build_cli_command():
         "mode": "fast",
     }
     assert build.build_cli_command(args) == [
-        *("tool", "build", "x"),
+        *("tool", "build"),
         *("-t", "a", "-t", "b"),
         *("-v", "-v"),
         "--no-color",
         *("--mode", "fast"),
+        "x",
     ]
     assert build.build_cli_command({"verbose": True, "dry_run": True}) == [
         *("tool", "build", "-v", "--dry-run"),
@@ -162,7 +163,8 @@ def test_click_options_with_several_values():
         "tag": ("s", "t"),
     }
     command = info.build_cli_command(args)
-    assert command[:6] == ["tool", "a", "b", "--pair", "x", "y"]
+    assert command[:4] == ["tool", "--pair", "x", "y"]
+    assert command[-2:] == ["a", "b"]
     assert cli(command[1:], standalone_mode=False) == args
 
 
@@ -186,8 +188,8 @@ def test_argparse_options_with_several_values():
     # `--files` would take the argument too, if it followed without the `--`
     assert command[-2:] == ["--", "x"]
     assert vars(parser.parse_args(command[1:])) == args
-    # nothing to separate: the order of the params is kept
-    assert info.build_cli_command({"target": "x", "mode": "a"}) == ["tool", "x", "--mode", "a"]
+    # nothing to separate
+    assert info.build_cli_command({"target": "x", "mode": "a"}) == ["tool", "--mode", "a", "x"]
     assert info.build_cli_command({"files": ["a"]}) == ["tool", "--files", "a"]
     assert info.build_cli_command({"files": []}) == ["tool"]
 
@@ -271,3 +273,174 @@ def test_flag_with_a_negative_form_only():
     info = CommandInfo(name="tool", params=[param])
     assert info.build_cli_command({"cache": False}) == ["tool", "--no-cache"]
     assert info.build_cli_command({"cache": True}) == ["tool"]
+
+
+@pytest.mark.parametrize("command", [["uptime"], ["ls", "-l"], ["--user", "you"]])
+def test_options_of_commands_that_forward_a_command_line(command: list[str]):
+    """Such commands take everything after their first argument as it is."""
+    click = pytest.importorskip("click")
+
+    @click.command("ssh", context_settings={"allow_interspersed_args": False})
+    @click.argument("host")
+    @click.argument("command", nargs=-1)
+    @click.option("--user")
+    def ssh(**kwargs: object) -> dict[str, object]:
+        return kwargs
+
+    parser = argparse.ArgumentParser(prog="ssh")
+    parser.add_argument("host")
+    parser.add_argument("command", nargs=argparse.REMAINDER)
+    parser.add_argument("--user")
+    args = {"host": "web", "command": command, "user": "me"}
+    info = get_cmd_info(ssh)
+    assert info
+    values = ssh(info.build_cli_command(args)[1:], standalone_mode=False)
+    assert values == {**args, "command": tuple(command)}
+    info = get_cmd_info(parser)
+    assert info
+    assert vars(parser.parse_args(info.build_cli_command(args)[1:])) == args
+
+
+def test_command_line_of_an_app_without_a_name():
+    typer = pytest.importorskip("typer")
+    app = typer.Typer()
+    app.command()(lambda: None)
+
+    @app.command()
+    def echo(text: str) -> None: ...
+
+    info = get_cmd_info(app)
+    assert info
+    for command in (info, info["echo"]):
+        with pytest.raises(ValueError, match="has no name"):
+            command.execute_cli({"text": "hi"})  # would run the system's `echo`
+    info.name = "tool"
+    assert info["echo"].build_cli_command({"text": "hi"}) == ["tool", "echo", "hi"]
+
+
+def test_flags_that_store_false():
+    click = pytest.importorskip("click")
+
+    @click.command("tool")
+    @click.option("--no-color", "color", is_flag=True, flag_value=False, default=None)
+    def cli(color: bool | None) -> None: ...
+
+    parser = argparse.ArgumentParser(prog="tool")
+    parser.add_argument("--no-color", dest="color", action="store_false", default=None)
+    constant = argparse.ArgumentParser(prog="tool")
+    constant.add_argument("--no-color", dest="color", action="store_const", const=False)
+    for app in (cli, parser, constant):
+        info = get_cmd_info(app)
+        assert info
+        assert info.build_cli_command({"color": False}) == ["tool", "--no-color"]
+        assert info.build_cli_command({"color": True}) == ["tool"]
+        assert info.build_cli_command({"color": None}) == ["tool"]
+
+
+def test_flags_whose_value_is_not_known():
+    parser = argparse.ArgumentParser(prog="tool")
+    parser.add_argument("--version", action="version", version="1.0")
+    info = get_cmd_info(parser)
+    assert info
+    assert info.params[-1].flag_value is None
+    assert info.build_cli_command({"version": True}) == ["tool", "--version"]
+    info = parse_help_text("usage: tool\n\noptions:\n  --quiet  no output\n")
+    assert info.build_cli_command({"quiet": True}) == ["tool", "--quiet"]
+    info = CommandInfo(name="tool", params=[Param(name="x", opts=["--x"], is_flag=True)])
+    assert info.build_cli_command({"x": True}) == ["tool", "--x"]
+    assert info.build_cli_command({"x": False}) == ["tool"]
+
+
+class Shade(enum.Enum):
+    DARK_RED = "crimson"
+    LIGHT_RED = "pink"
+
+
+def test_enum_members_as_values():
+    cappa = pytest.importorskip("cappa")
+    click = pytest.importorskip("click")
+    cyclopts = pytest.importorskip("cyclopts")
+    typer = pytest.importorskip("typer")
+
+    @click.command("tool")
+    @click.argument("shades", nargs=-1, type=click.Choice(Shade))
+    @click.option("--shade", type=click.Choice(Shade))
+    def click_app(**kwargs: object) -> dict[str, object]:
+        return kwargs
+
+    typer_app = typer.Typer(name="tool")
+
+    @typer_app.command("tool")
+    def run(shades: list[Shade], shade: Annotated[Shade, typer.Option()]) -> dict[str, object]:
+        return {"shades": tuple(shades), "shade": shade}
+
+    cyclopts_app = cyclopts.App(name="tool", result_action="return_value")
+
+    @cyclopts_app.default
+    def default(*shades: Shade, shade: Shade) -> dict[str, object]:
+        return {"shades": shades, "shade": shade}
+
+    @dataclasses.dataclass
+    class Tool:
+        shades: list[Shade]
+        shade: Annotated[Shade, cappa.Arg(long=True)]
+
+    args = {"shades": (Shade.LIGHT_RED, Shade.DARK_RED), "shade": Shade.DARK_RED}
+
+    def command(app: object) -> list[str]:
+        info = get_cmd_info(app)
+        assert info
+        return info.build_cli_command(args)[1:]
+
+    assert click_app(command(click_app), standalone_mode=False) == args
+    assert typer_app(command(typer_app), standalone_mode=False) == args
+    assert cyclopts_app(command(cyclopts_app)) == args
+    expected = Tool(list(args["shades"]), args["shade"])
+    assert cappa.parse(Tool, argv=command(cappa.command(Tool))) == expected
+
+
+def test_enum_members_of_argparse_choices():
+    """Argparse compares the converted value, and lists `Shade.DARK_RED` as the choice."""
+    parser = argparse.ArgumentParser(prog="tool")
+    parser.add_argument("--shade", type=lambda s: Shade[s.partition(".")[2]], choices=list(Shade))
+    info = get_cmd_info(parser)
+    assert info
+    command = info.build_cli_command({"shade": Shade.DARK_RED})
+    assert command == ["tool", "--shade", "Shade.DARK_RED"]
+    assert parser.parse_args(command[1:]).shade is Shade.DARK_RED
+
+
+def test_argument_after_a_missing_one():
+    parser = argparse.ArgumentParser(prog="tool")
+    parser.add_argument("source", nargs="?")
+    parser.add_argument("target", nargs="?")
+    info = get_cmd_info(parser)
+    assert info
+    assert info.build_cli_command({"source": "a", "target": "b"}) == ["tool", "a", "b"]
+    assert info.build_cli_command({"source": "a"}) == ["tool", "a"]
+    with pytest.raises(ValueError, match="'target' can't be given without 'source'"):
+        info.build_cli_command({"target": "out.txt"})
+    # argparse and click give the only value to the required argument
+    parser = argparse.ArgumentParser(prog="tool")
+    parser.add_argument("sources", nargs="*")
+    parser.add_argument("target")
+    info = get_cmd_info(parser)
+    assert info
+    for args in ({"target": "x"}, {"sources": [], "target": "x"}):
+        assert parser.parse_args(info.build_cli_command(args)[1:]).target == "x"
+
+
+def test_argument_after_a_missing_cyclopts_parameter():
+    cyclopts = pytest.importorskip("cyclopts")
+    app = cyclopts.App(name="tool", result_action="return_value")
+
+    @app.default
+    def default(level: int = 1, *files: str) -> tuple[object, ...]:
+        return level, *files
+
+    info = get_cmd_info(app)
+    assert info
+    command = info.build_cli_command({"level": 2, "files": ["a", "b"]})
+    assert app(command[1:]) == (2, "a", "b")
+    with pytest.raises(ValueError, match="'files' can't be given without 'level'"):
+        info.build_cli_command({"files": ["a", "b"]})
