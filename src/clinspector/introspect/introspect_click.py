@@ -6,6 +6,7 @@ from clinspector.introspect._utils import (
     auto_envvar,
     click_range,
     first_envvar,
+    is_help_option,
     resolve_command,
     subcommands,
     type_name,
@@ -41,6 +42,7 @@ def _parse_param(p: click.Parameter, ctx: click.Context) -> param.Param:
     dct |= click_range(p.type)
     dct.setdefault("hidden", getattr(p, "hidden", False))
     dct["deprecated"] = bool(getattr(p, "deprecated", False))  # bool or message
+    dct["is_help"] = is_help_option(p)
     if not dct.get("is_flag"):
         dct["flag_value"] = False  # click reports None for options that are no flags
     return param.Param(**dct)

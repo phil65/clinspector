@@ -10,6 +10,7 @@ from clinspector.introspect._utils import (
     auto_envvar,
     click_range,
     first_envvar,
+    is_help_option,
     resolve_command,
     subcommands,
     type_name,
@@ -80,6 +81,7 @@ def _parse_param(p: _click.Parameter, ctx: _click.Context) -> param.Param:
         count=opt.count if opt else False,
         # bool or message; typer's bundled click has no parameter deprecation (yet)
         deprecated=bool(getattr(p, "deprecated", False)),
+        is_help=is_help_option(p),
         **constraints,
     )
 

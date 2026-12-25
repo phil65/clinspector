@@ -1,5 +1,6 @@
 """Round-trip tests: CommandInfo -> framework app -> CommandInfo."""
 
+import dataclasses
 from typing import Any
 
 import pytest
@@ -120,6 +121,41 @@ def test_cappa():
     cls = create_class(_info(), handler=handler)
     cappa.invoke(cls, argv=["build", "x", "-t", "a", "--dry-run"])
     assert calls == [("build", BUILD_VALUES)]
+
+
+@pytest.mark.parametrize("names", [["-?", "-h", "--help"], ["--hilfe"]])
+@pytest.mark.parametrize("framework", ["click", "typer", "decorator"])
+def test_help_option_with_other_names(names: list[str], framework: str):
+    """It was taken for an option of the app: two `--help` options, or one that does nothing."""
+    click = pytest.importorskip("click")
+    typer = pytest.importorskip("typer")
+    pytest.importorskip("cappa")
+    from click.testing import CliRunner
+
+    from clinspector.synthesis import synth_argparse, synth_cappa, synth_clap, synth_click
+
+    app = click.Command("tool")
+    if framework == "click":
+        app.context_settings["help_option_names"] = names
+    elif framework == "decorator":
+        app = click.help_option(*names)(app)
+        app.add_help_option = False
+    else:
+        settings = {"help_option_names": names}
+        app = typer.Typer(name="tool", context_settings=settings, add_completion=False)
+        app.command()(lambda: None)
+    info = get_cmd_info(app)
+    assert info
+    (param,) = info.params
+    assert set(param.opts) == set(names)
+
+    help_text = synth_argparse.create_parser(info).format_help()
+    assert "-h, --help" in help_text
+    assert "--hilfe" not in help_text
+    result = CliRunner().invoke(synth_click.create_group(info), ["--help"])
+    assert result.output.count("--") == 1  # only click's own option
+    assert not dataclasses.fields(synth_cappa.create_class(info))
+    assert synth_clap.export_manifest(app, name="tool")["command"]["params"] == []
 
 
 def test_argparse_percent_in_help():

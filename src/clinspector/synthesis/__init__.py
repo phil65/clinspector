@@ -21,4 +21,4 @@ def is_help_param(param: Param) -> bool:
 
     Frameworks add their own help option, so these are skipped when synthesizing.
     """
-    return param.is_flag and bool(param.opts) and set(param.opts) <= _HELP_OPTS
+    return param.is_help or (param.is_flag and bool(param.opts) and set(param.opts) <= _HELP_OPTS)

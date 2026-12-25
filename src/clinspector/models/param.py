@@ -62,6 +62,8 @@ class Param:
     """Whether `max_value` itself is excluded (`value < max_value`)."""
     clamp: bool = False
     """Whether out-of-range values are clamped to the bounds instead of rejected."""
+    is_help: bool = False
+    """Whether this is click's or typer's help option, which can have other names than `--help`."""
     deprecated: bool = False
     """Whether this parameter is deprecated."""
 

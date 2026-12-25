@@ -76,6 +76,12 @@ def auto_envvar(param: Any, ctx: Any) -> str | None:
     return f"{ctx.auto_envvar_prefix}_{param.name.upper()}" if param.expose_value else None
 
 
+def is_help_option(param: Any) -> bool:
+    """Whether `param` is click's own help option, or one made with `click.help_option()`."""
+    callback = getattr(param, "callback", None)
+    return getattr(callback, "__qualname__", None) == "help_option.<locals>.show_help"
+
+
 def visible_help(text: str) -> str:
     r"""Return the part of a click help text that `--help` shows.
 
@@ -97,13 +103,13 @@ def subcommands(command: Any, ctx: Any) -> dict[str, Any]:
         return result
     try:
         listed = command.list_commands(ctx)
-    except Exception:
+    except Exception, SystemExit:
         logger.warning("Could not list the subcommands of %r", command.name, exc_info=True)
         return result
     for name in listed:
         try:
             sub = command.get_command(ctx, name)
-        except Exception:
+        except Exception, SystemExit:  # e.g. `sys.exit("needs the extra 'x'")`
             logger.warning("Could not load subcommand %r", name, exc_info=True)
             result[name] = None
         else:

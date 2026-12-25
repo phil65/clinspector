@@ -1,5 +1,6 @@
 """Tests for click introspection."""
 
+import sys
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -253,11 +254,13 @@ def test_registered_names_in_usage():
 def test_lazy_groups_and_command_collections(caplog: pytest.LogCaptureFixture):
     class LazyGroup(click.Group):
         def list_commands(self, ctx: Any) -> list[str]:
-            return [*super().list_commands(ctx), "lazy", "broken", "unknown"]
+            return [*super().list_commands(ctx), "lazy", "broken", "exits", "unknown"]
 
         def get_command(self, ctx: Any, cmd_name: str) -> Any:
             if cmd_name == "broken":
                 raise ImportError(cmd_name)
+            if cmd_name == "exits":
+                sys.exit("needs the extra 'x'")
             if cmd_name == "lazy":
                 return click.Command("lazy", help="Loaded.")
             return super().get_command(ctx, cmd_name)
@@ -268,19 +271,30 @@ def test_lazy_groups_and_command_collections(caplog: pytest.LogCaptureFixture):
     info = get_cmd_info(app)
     assert info
     # registered commands keep their order
-    assert list(info.subcommands) == ["second", "first", "lazy", "broken"]
+    assert list(info.subcommands) == ["second", "first", "lazy", "broken", "exits"]
     assert info["lazy"].description == "Loaded."
     assert "Could not load subcommand 'broken'" in caplog.text
+    assert "Could not load subcommand 'exits'" in caplog.text
     assert get_cmd_info(app, "lazy") == info["lazy"]
 
     collection = get_cmd_info(click.CommandCollection("all", sources=[cli, app]))
     assert collection
-    assert set(collection.subcommands) == {"grp", "first", "second", "lazy", "broken"}
+    assert set(collection.subcommands) == {
+        "grp",
+        "first",
+        "second",
+        "lazy",
+        "broken",
+        "exits",
+    }
 
 
-def test_group_whose_commands_cannot_be_listed(caplog: pytest.LogCaptureFixture):
+@pytest.mark.parametrize("exits", [False, True])
+def test_group_whose_commands_cannot_be_listed(caplog: pytest.LogCaptureFixture, exits: bool):
     class Group(click.Group):
         def list_commands(self, ctx: Any) -> list[str]:
+            if exits:
+                sys.exit(1)
             return ctx.obj["plugins"]  # only set when the app runs
 
     app = Group("app")
