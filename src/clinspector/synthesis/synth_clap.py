@@ -505,6 +505,11 @@ def _command_to_manifest(
         )
         for sub_name, sub_cmd in cmd.subcommands.items()
     }
+    # clapshim only accepts commands of the manifest
+    for sub_name, sub_cmd in cmd.subcommands.items():
+        for alias in sub_cmd.aliases:
+            spec = {**subcommands[sub_name], "name": alias, "hidden": True}
+            subcommands.setdefault(alias, spec)
     return {
         "name": cmd.name,
         "description": cmd.description,

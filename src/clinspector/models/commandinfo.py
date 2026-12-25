@@ -32,6 +32,8 @@ class CommandInfo:
     """The framework callback for this command (not part of `to_dict` / comparisons)."""
     params: list[Param] = dataclasses.field(default_factory=list)
     """A list of Params for this command."""
+    aliases: list[str] = dataclasses.field(default_factory=list)
+    """Other names of this command in its parent (only Cleo's are known so far)."""
     _parent: CommandInfo | None = dataclasses.field(default=None, repr=False, compare=False)
     """Reference to parent command (internal use)."""
 
@@ -41,8 +43,9 @@ class CommandInfo:
             subcmd._parent = self
 
     def __getitem__(self, name: str) -> CommandInfo:
-        """Get a subcommand by name."""
-        subcmd = self.subcommands[name]
+        """Get a subcommand by name or alias."""
+        aliases = {alias: sub for sub in self.subcommands.values() for alias in sub.aliases}
+        subcmd = (aliases | self.subcommands)[name]
         subcmd._parent = self  # Ensure parent is set (subcommands may be added later)
         return subcmd
 
@@ -61,6 +64,7 @@ class CommandInfo:
             "deprecated": self.deprecated,
             "epilog": self.epilog,
             "hidden": self.hidden,
+            "aliases": self.aliases,
             "params": [p.to_dict() for p in self.params],
             "subcommands": {k: v.to_dict() for k, v in self.subcommands.items()},
         }
@@ -75,6 +79,7 @@ class CommandInfo:
             deprecated=data.get("deprecated", False),
             epilog=data.get("epilog"),
             hidden=data.get("hidden", False),
+            aliases=data.get("aliases", []),
             params=[Param.from_dict(p) for p in data.get("params", [])],
             subcommands={k: cls.from_dict(v) for k, v in data.get("subcommands", {}).items()},
         )

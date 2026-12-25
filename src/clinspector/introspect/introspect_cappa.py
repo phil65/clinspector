@@ -84,8 +84,8 @@ def _get_param_from_arg(arg: Arg[Any]) -> param.Param:
     )
 
 
-def _usage(name: str, params: list[param.Param], has_subcommands: bool) -> str:
-    parts = [name]
+def _usage(path: str, params: list[param.Param], has_subcommands: bool) -> str:
+    parts = [path]
     if any(p.opts for p in params):
         parts.append("[OPTIONS]")
     parts.extend(p.name.upper() for p in params if not p.opts)
@@ -94,21 +94,22 @@ def _usage(name: str, params: list[param.Param], has_subcommands: bool) -> str:
     return " ".join(parts)
 
 
-def _parse_command(command: Command[Any]) -> commandinfo.CommandInfo:
+def _parse_command(command: Command[Any], parent_path: str = "") -> commandinfo.CommandInfo:
+    name = command.real_name()
+    path = f"{parent_path} {name}".strip()
     params: list[param.Param] = []
     subcommands: dict[str, commandinfo.CommandInfo] = {}
     for arg in command.arguments:
         if isinstance(arg, cappa.Subcommand):
-            for name, sub in (arg.options or {}).items():
-                subcommands[name] = _parse_command(sub)
+            for sub_name, sub in (arg.options or {}).items():
+                subcommands[sub_name] = _parse_command(sub, path)
         elif isinstance(arg, cappa.Arg):
             params.append(_get_param_from_arg(arg))
-    name = command.real_name()
     description = "\n\n".join(s for s in (command.help, command.description) if s)
     return commandinfo.CommandInfo(
         name=name,
         description=description,
-        usage=_usage(name, params, bool(subcommands)),
+        usage=_usage(path, params, bool(subcommands)),
         params=params,
         subcommands=subcommands,
         hidden=bool(command.hidden),
