@@ -90,7 +90,7 @@ def _flag_value(action: argparse.Action) -> Any:
     # store_true / store_false are store_const actions with `const=True` / `False`
     if isinstance(action, argparse._StoreConstAction | argparse._AppendConstAction):
         return action.const
-    return False
+    return None if action.nargs == 0 else False  # `None`: a flag, but its value isn't known
 
 
 def _parse_action(action: argparse.Action, formatter: argparse.HelpFormatter) -> param.Param:

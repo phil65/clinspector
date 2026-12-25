@@ -1,7 +1,9 @@
+import enum
 import importlib.util
 from typing import TYPE_CHECKING, Any
 
 from clinspector import get_cmd_info
+from clinspector.models.commandinfo import value_text
 
 
 if TYPE_CHECKING:
@@ -10,6 +12,7 @@ if TYPE_CHECKING:
     from minijinja import Environment
 
     from clinspector.models.commandinfo import CommandInfo
+    from clinspector.models.param import Param
 
 
 def _get_jinja_env() -> Environment:
@@ -32,11 +35,14 @@ def _get_jinja_env() -> Environment:
     return env
 
 
-def _default_text(value: Any) -> str:
-    """Return a default value for the docs: callables (computed defaults) as `(dynamic)`."""
+def _default_text(param: Param) -> str:
+    """Return the default for the docs: callables (computed defaults) as `(dynamic)`."""
+    value = param.default
     if callable(value) and not isinstance(value, type):
         return "(dynamic)"
-    return str(value)
+    if isinstance(value, list | tuple) and any(isinstance(v, enum.Enum) for v in value):
+        return ", ".join(value_text(param, v) for v in value)
+    return value_text(param, value)
 
 
 # Template definitions
@@ -64,7 +70,7 @@ Environment variable: {{ param.envvar }}
 
 {% endif %}
 {% if param.default is not none and param.default not in ([], "") %}
-**Default:** {{ param.default | default_text }}
+**Default:** {{ param | default_text }}
 
 {% endif %}
 {% if param.choices %}

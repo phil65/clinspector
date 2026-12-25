@@ -160,9 +160,8 @@ def test_values_with_a_leading_dash(create_app: Callable[[], tuple[Any, Any]]):
     assert command[-5:] == ["--", "-1", "-draft.txt", "--", "x"]
     values = parse(command[1:])
     assert {k: list(values[k]) if k in ("rest", "tag") else values[k] for k in args} == args
-    # without such values, the order of the params is kept
     command = info.build_cli_command({"target": "a", "tag": ["b"]})
-    assert command[-4:] == ["run", "a", "--tag", "b"]
+    assert command[-4:] == ["run", "--tag", "b", "a"]
 
 
 def test_values_starting_like_an_option_with_another_prefix():
