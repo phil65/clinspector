@@ -253,7 +253,7 @@ def test_real_typer_help():
 
     def parse(*args: str) -> CommandInfo:
         output = CliRunner().invoke(app, [*args, "--help"], env={"COLUMNS": "80"}).output
-        assert "╭─" in output
+        assert "╭─" in output or "┌─" in output  # rich on Windows
         return parse_help_text(output)
 
     info = parse()
@@ -334,8 +334,9 @@ RICH_CLICK_HELP = """\
 """
 
 
-def test_rich_click_panels():
-    info = parse_help_text(RICH_CLICK_HELP)
+@pytest.mark.parametrize("corners", ["╭╮╰╯", "┌┐└┘"])
+def test_rich_click_panels(corners: str):
+    info = parse_help_text(RICH_CLICK_HELP.translate(str.maketrans("╭╮╰╯", corners)))
     params = {p.name: p for p in info.params}
     assert {n: p.opts for n, p in params.items()} == {
         "debug": ["--debug", "--no-debug"],
