@@ -814,10 +814,8 @@ def export_entrypoint(
         ep = eps[0]
         if ep.dist is not None:
             version = ep.dist.version
-        if ":" in ep.value:
-            ep_module, ep_attr = ep.value.split(":", 1)
-        else:
-            ep_module = ep.value
+        ep_module = ep.module
+        ep_attr = ep.attr or ""
 
     resolved_script = script_path or shutil.which(script_name)
     if from_help:

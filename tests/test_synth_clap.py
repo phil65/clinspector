@@ -204,6 +204,21 @@ def test_export_entrypoint_with_app_spec(app_module: pathlib.Path):
     assert [p["name"] for p in manifest["command"]["params"]] == ["name"]
 
 
+def test_export_entrypoint_with_extras_strips_extras_from_attr(
+    load_app: ModuleFactory, monkeypatch: pytest.MonkeyPatch
+):
+    from clinspector.synthesis.synth_clap import export_entrypoint
+
+    pytest.importorskip("click")
+    load_app(_ENTRYPOINT_MODULE)
+    entry_point = importlib.metadata.EntryPoint(
+        "clap-demo", "clap_loaded_app:app [cli]", "console_scripts"
+    )
+    monkeypatch.setattr(importlib.metadata, "entry_points", lambda **_: [entry_point])
+    manifest = export_entrypoint("clap-demo")
+    assert manifest["entrypoint"] == {"module": "clap_loaded_app", "attr": "app"}
+
+
 def test_export_entrypoint_errors():
     from clinspector.synthesis.synth_clap import export_entrypoint
 
