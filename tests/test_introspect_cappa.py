@@ -125,3 +125,31 @@ def test_usage_of_nested_subcommands():
     assert info["group"].usage == "root group COMMAND"
     assert info["group"]["leaf"].usage == "root group leaf PATH"
     assert info["group"]["leaf"].name == "leaf"
+
+
+@cappa.command(name="checkout", aliases=["co", cappa.Alias("chk", hidden=True)])
+@dataclass
+class Checkout:
+    branch: str
+
+
+@cappa.command(name="git")
+@dataclass
+class Git:
+    cmd: cappa.Subcommands[Checkout]
+
+
+def test_command_aliases():
+    from clinspector.synthesis.synth_clap import export_manifest
+
+    info = get_cmd_info(Git)
+    assert info
+    assert info["checkout"].aliases == ["co", "chk"]
+    assert get_cmd_info(Git, "co") == info["checkout"]
+    # clapshim only accepts the commands that the manifest lists
+    commands = export_manifest(Git, name="git")["command"]["subcommands"]
+    assert {name: sub["hidden"] for name, sub in commands.items()} == {
+        "checkout": False,
+        "co": True,
+        "chk": True,
+    }

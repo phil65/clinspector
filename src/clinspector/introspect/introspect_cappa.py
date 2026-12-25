@@ -115,6 +115,7 @@ def _parse_command(command: Command[Any], parent_path: str = "") -> commandinfo.
         subcommands=subcommands,
         hidden=bool(command.hidden),
         deprecated=bool(command.deprecated),
+        aliases=[a.name for a in command.resolved_aliases()],
         epilog=command.epilog if isinstance(command.epilog, str) else None,
         callback=command.invoke if callable(command.invoke) else None,
     )
