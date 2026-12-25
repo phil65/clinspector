@@ -18,7 +18,9 @@ import inspect
 import json
 import math
 import numbers
+import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -74,6 +76,21 @@ def _json_safe(value: Any) -> Any:
         lost = any(i is None and v is not None for i, v in zip(items, value, strict=True))
         return None if lost else items
     # Sentinel defaults such as Click's UNSET or Pydantic/Typer OptionInfo objects.
+    return None
+
+
+def _source_variable(default: Any) -> str | None:
+    """Return the environment variable whose value a default is (or has as an item).
+
+    `default=os.environ.get("TOKEN")` belongs to the environment of the export, so the manifest
+    doesn't get it. Folders like `os.getcwd()` (`PWD`) are no such values.
+    """
+    items = default if isinstance(default, list | tuple) else [default]
+    texts = {item for item in items if type(item) is str and item}
+    for name, value in os.environ.items():
+        path = pathlib.Path(value)
+        if value in texts and not (path.is_absolute() and path.exists()):
+            return name
     return None
 
 
@@ -395,6 +412,8 @@ def _analyze_direct_dispatch(  # noqa: PLR0911
             return _passthrough(f"flag value of option '{p.name}' is not JSON-serializable")
         if p.default is not None and _json_safe(p.default) is None:  # e.g. a default factory
             return _passthrough(f"default of parameter '{p.name}' is not JSON-serializable")
+        if variable := _source_variable(p.default):
+            return _passthrough(f"default of parameter '{p.name}' is the value of ${variable}")
 
     try:
         sig = inspect.signature(unwrapped)
@@ -458,17 +477,22 @@ def _param_to_manifest(p: Param, *, help_heading: str | None = None) -> dict[str
     `flag_value` stays a bool (schema v1 readers expect one); `flag_value_json` holds the
     value a flag really stores, e.g. `"upper"` for click's `flag_value="upper"`.
     """
+    help_text = p.help
+    variable = _source_variable(p.default)
+    if variable and help_text:  # argparse writes the default for `%(default)s`
+        value = re.escape(os.environ[variable])
+        help_text = re.sub(rf"(?<!\w){value}(?!\w)", lambda _: f"${variable}", help_text)
     return {
         "name": p.name,
         "param_type_name": p.param_type_name,
         "opts": list(p.opts),
         "secondary_opts": list(p.secondary_opts),
-        "help": p.help,
+        "help": help_text,
         "help_heading": help_heading,
-        "default": _json_safe(p.default),
+        "default": None if variable else _json_safe(p.default),
         "envvar": p.envvar,
         "type": p.type,
-        "required": bool(p.required),
+        "required": bool(p.required) and not variable,  # the default was enough
         "is_flag": bool(p.is_flag),
         "flag_value": bool(p.flag_value),
         "flag_value_json": _json_safe(p.flag_value) if _is_value_flag(p) else None,

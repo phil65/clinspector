@@ -1,3 +1,4 @@
+import argparse
 import dataclasses
 import decimal
 import enum
@@ -875,3 +876,44 @@ def test_version_option_of_programs_read_from_help(tmp_path: pathlib.Path):
     script.write_text(f"import argparse\np = {parser}\np.add_argument('-v')\np.parse_args()\n")
     command = export_from_help([sys.executable, str(script)], name="tool")["command"]
     assert _version_options(command) == [(["-V", "--version"], True)]
+
+
+def _login(token: str = "", tags: list[str] | None = None, root: str = ".") -> None:
+    """Command whose defaults come from the environment."""
+
+
+def test_defaults_from_the_environment_are_not_in_the_manifest(monkeypatch: pytest.MonkeyPatch):
+    # Regression: the manifest had the value from the time of the export, and clapshim used it.
+    click = pytest.importorskip("click")
+    monkeypatch.setenv("DEMO_TOKEN", "from-env")
+    monkeypatch.setenv("DEMO_ROOT", str(pathlib.Path.cwd()))
+
+    def export(*params: typing.Any) -> dict[str, typing.Any]:
+        command = click.Command("login", params=list(params), callback=_login)
+        return export_manifest(command, name="login")["command"]
+
+    token = click.Option(["--token"], default="from-env", required=True)
+    tags = click.Option(["--tags"], default=["a", "from-env"], multiple=True)
+    root = click.Option(["--root"], default=str(pathlib.Path.cwd()))
+    command = export(token, tags, root)
+    assert "from-env" not in json.dumps(command)
+    assert [p["default"] for p in command["params"]] == [None, None, str(pathlib.Path.cwd())]
+    assert not command["params"][0]["required"]
+    assert command["dispatch"] == {
+        "mode": "passthrough",
+        "reason": "default of parameter 'token' is the value of $DEMO_TOKEN",
+    }
+
+    # Other defaults stay
+    token = click.Option(["--token"], default="from-env-2")
+    command = export(token, click.Option(["--tags"], multiple=True), root)
+    assert command["params"][0]["default"] == "from-env-2"
+    assert command["dispatch"]["mode"] == "direct"
+
+
+def test_argparse_help_names_the_variable_of_a_default(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("DEMO_TOKEN", "from-env")
+    parser = argparse.ArgumentParser(prog="login")
+    parser.add_argument("--token", default="from-env", help="the token (default: %(default)s)")
+    [token] = export_manifest(parser)["command"]["params"]
+    assert (token["help"], token["default"]) == ("the token (default: $DEMO_TOKEN)", None)
