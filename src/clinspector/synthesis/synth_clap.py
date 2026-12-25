@@ -143,6 +143,21 @@ class _CommandExtra:
     """Why the framework has to parse the parameters, if clapshim can't do it."""
     param_headings: dict[str, str] = field(default_factory=dict)
     context_settings: dict[str, bool] = field(default_factory=dict)
+    has_markup: bool = False
+    """Whether the help texts are Rich markup (`rich_markup_mode` of Typer)."""
+
+
+def _plain_text(markup: str) -> str:
+    """Return a help text as Typer shows it: `[bold]` removed, `:rocket:` replaced."""
+    try:
+        from rich.errors import MarkupError
+        from rich.text import Text
+    except ImportError:  # Typer prints the texts as they are, too
+        return markup
+    try:
+        return Text.from_markup(markup).plain
+    except MarkupError:
+        return markup
 
 
 def _extract_param_headings(cmd: Any) -> dict[str, str]:
@@ -185,6 +200,7 @@ def _collect_click_extras(
         callback=getattr(cmd, "callback", None),
         passthrough_reason=next((r for r in reasons if r), None),
         param_headings=_extract_param_headings(cmd),
+        has_markup=getattr(cmd, "rich_markup_mode", None) == "rich",
         context_settings={
             # groups always allow extra arguments: the subcommand and its arguments
             name: bool(settings.get(name, subcommands is None and getattr(cmd, name, False)))
@@ -482,6 +498,9 @@ def _command_to_manifest(
         for p in cmd.params
         if not is_help_param(p)
     ]
+    plain = _plain_text if extra.has_markup else str
+    for param in params:
+        param["help"] = param["help"] and plain(param["help"])
     dispatch = _analyze_direct_dispatch(
         cmd,
         callback,
@@ -513,9 +532,9 @@ def _command_to_manifest(
             subcommands.setdefault(alias, spec)
     return {
         "name": cmd.name,
-        "description": cmd.description,
+        "description": cmd.description and plain(cmd.description),
         "usage": cmd.usage,
-        "epilog": cmd.epilog,
+        "epilog": cmd.epilog and plain(cmd.epilog),
         "deprecated": bool(cmd.deprecated),
         "hidden": bool(cmd.hidden),
         "has_callback": has_own_callback,
