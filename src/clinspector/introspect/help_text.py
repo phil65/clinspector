@@ -15,14 +15,17 @@ from clinspector.models.param import Param
 _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07")
 _USAGE_RE = re.compile(r"^\s*usage:\s*(.*)$", re.IGNORECASE)
 _SECTION_RE = re.compile(r"^(?P<title>[A-Za-z][\w ()/-]*):\s*$")
-# term and help are separated by at least two spaces (or the term is alone on its line)
-_ENTRY_RE = re.compile(r"^(?P<indent>\s+)(?P<term>\S(?:.*?\S)?)(?:\s{2,}(?P<help>\S.*))?$")
+# term and help are separated by at least two spaces (or the term is alone on its line),
+# GNU programs also write `-E,  --adjust-extension`
+_ENTRY_RE = re.compile(
+    r"^(?P<indent>\s+)(?P<term>(?:-\S,\s{2,}(?=--))?\S(?:.*?\S)?)(?:\s{2,}(?P<help>\S.*))?$"
+)
 # the panels of typer, rich-click and cyclopts (with square corners on old Windows consoles)
 _PANEL_TITLE_RE = re.compile(r"^\s*[╭┌]─+ (?P<title>\S.*?) ─+[╮┐]\s*$")
 _PANEL_ROW_RE = re.compile(r"^\s*│ (?P<row>.*?)\s*│\s*$")
 _PANEL_END_RE = re.compile(r"^\s*[╰└]─+[╯┘]\s*$")
 # `<str>`, `<int range> [1<=x<=5]`, `INTEGER RANGE`, `[a|b]`
-_PANEL_TYPE_RE = re.compile(r"(<.+>|[A-Z][A-Z_ ]*)( \[.+\])?|\[[^\]:]+\|[^\]:]+\]")
+_PANEL_TYPE_RE = re.compile(r"(<.+>|[A-Z][A-Z_ ]*)( \[.+\])?|\[[^\]:|]+\|[^\]:]+\]")
 _CHOICES_RE = re.compile(r"^[\[{](?P<choices>[^\]}]+[|,][^\]}]+)[\]}]$")
 _TOKEN_RE = re.compile(r"\{[^}]*\}|\[[^\]]*\]|<[^>]*>|[^\s,]+")
 _OPTION_RE = re.compile(r"--?[\w?#]")  # `-x`, `--long` (not a `- item` of a help text)

@@ -468,3 +468,26 @@ def test_cyclopts_arguments_are_listed_once():
 def test_usage_lines(usage: str, arguments: dict[str, tuple[bool, int]]):
     params = parse_help_text(f"Usage: {usage}\n\nOptions:\n  --x  An option\n").params
     assert {p.name: (p.required, p.nargs) for p in params if not p.is_option} == arguments
+
+
+def test_long_options_below_a_padded_short_option() -> None:
+    """GNU programs pad short options, so that all long ones are in one column (wget)."""
+    text = """Usage: wget [OPTION]... [URL]...
+
+HTTP options:
+  -E,  --adjust-extension          save HTML/CSS documents with proper extensions
+       --ignore-length             ignore 'Content-Length' header field
+       --header=STRING             insert STRING among the headers
+  -U,  --user-agent=AGENT          identify as AGENT instead of Wget/VERSION
+       --no-cookies                don't use cookies
+"""
+    params = parse_help_text(text).params
+    assert [p.opts for p in params] == [
+        ["-E", "--adjust-extension"],
+        ["--ignore-length"],
+        ["--header"],
+        ["-U", "--user-agent"],
+        ["--no-cookies"],
+    ]
+    assert params[0].help == "save HTML/CSS documents with proper extensions"
+    assert params[3].metavar == "AGENT"
