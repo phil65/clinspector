@@ -444,3 +444,15 @@ def test_argument_after_a_missing_cyclopts_parameter():
     assert app(command[1:]) == (2, "a", "b")
     with pytest.raises(ValueError, match="'files' can't be given without 'level'"):
         info.build_cli_command({"files": ["a", "b"]})
+
+
+def test_required_arguments_after_a_missing_one():
+    parser = argparse.ArgumentParser("app")
+    parser.add_argument("out", nargs="?")
+    parser.add_argument("files", nargs="+")
+    info = get_cmd_info(parser)
+    assert info.build_cli_command({"files": ["a"]}) == ["app", "a"]
+    assert info.build_cli_command({"out": "o", "files": ["a", "b"]}) == ["app", "o", "a", "b"]
+    assert vars(parser.parse_args(["a", "b"])) == {"out": "a", "files": ["b"]}
+    with pytest.raises(ValueError, match="'files' can't be given without 'out'"):
+        info.build_cli_command({"files": ["a", "b"]})

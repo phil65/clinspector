@@ -279,7 +279,9 @@ class CommandInfo:
                     missing = p
                 continue
             if _is_positional(p):
-                if missing and not p.required:  # `missing` would get the value
+                # `missing` would get the value, or the first one of several (`[OUT] FILES...`)
+                several = p.nargs in (-1, "+") and len(_as_list(value)) > 1
+                if missing and (not p.required or (several and _takes_one_value(missing))):
                     msg = f"{p.name!r} can't be given without {missing.name!r}, which comes first"
                     raise ValueError(msg)
                 new = [value_text(p, v) for v in _as_list(value)]
