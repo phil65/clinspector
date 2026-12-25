@@ -7,7 +7,13 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 import cappa
 
-from clinspector.synthesis import by_param_name, is_help_param, python_name
+from clinspector.synthesis import (
+    by_param_name,
+    is_constant,
+    is_help_param,
+    python_name,
+    stored_value,
+)
 
 
 if TYPE_CHECKING:
@@ -24,6 +30,9 @@ def _class_name(name: str) -> str:
 def _annotation(param: Param) -> Any:
     if param.count:
         return int
+    if is_constant(param):
+        kind = type(stored_value(param))
+        return kind if kind in (str, int, float) else object
     if param.is_flag:
         return bool
     base: Any = Literal[tuple(param.choices)] if param.choices else str  # ty: ignore[invalid-type-form]
@@ -41,7 +50,7 @@ def _default(param: Param) -> Any:
     if default is None:
         if param.count:
             return 0
-        if param.is_flag:
+        if param.is_flag and not is_constant(param):
             return False
         if not (param.multiple or param.nargs == -1):
             return None
@@ -62,7 +71,10 @@ def _create_field(param: Param) -> tuple[str, Any, Any]:
     if opts:
         arg_kwargs["short"] = shorts or False
         arg_kwargs["long"] = longs or False
-    if opts and not param.opts:  # only `--no-cache`
+    if is_constant(param):
+        value = stored_value(param)
+        arg_kwargs |= {"action": lambda: value, "num_args": 0}
+    elif param.is_flag and not param.count and stored_value(param) is False:
         arg_kwargs["action"] = cappa.ArgAction.store_false
     if param.count:
         arg_kwargs["count"] = True

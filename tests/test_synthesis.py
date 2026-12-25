@@ -1,5 +1,6 @@
 """Round-trip tests: CommandInfo -> framework app -> CommandInfo."""
 
+import argparse
 import dataclasses
 from typing import Any
 
@@ -459,3 +460,44 @@ def test_typer_group_with_one_command(path: list[str]):
     assert roundtrip
     assert roundtrip.name == "tool"
     assert list(roundtrip.subcommands) == path[:1]
+
+
+def _argparse_run_command() -> tuple[argparse.ArgumentParser, argparse.ArgumentParser]:
+    parser = argparse.ArgumentParser("tool")
+    return parser, parser.add_subparsers(dest="command").add_parser("run")
+
+
+def test_flags_store_their_value():
+    """All flags stored `True`, so `--no-cache` had no effect."""
+    parser, run = _argparse_run_command()
+    run.add_argument("--no-cache", dest="cache", action="store_false")
+    run.add_argument("--upper", dest="mode", action="store_const", const="upper")
+    run.add_argument("--fast", dest="level", action="store_const", const=3, default=1)
+    run.add_argument("--all", dest="parts", action="store_const", const=["a", "b"], default=["a"])
+    run.add_argument("--dry-run", action="store_true")
+    info = get_cmd_info(parser)
+    assert info
+    for command_line in ("run", "run --no-cache --upper --fast --all --dry-run"):
+        expected = vars(parser.parse_args(command_line.split()))
+        del expected["command"]
+        _check_apps(info, command_line, expected)
+
+
+@pytest.mark.parametrize("default", [None, ("b",)])
+def test_repeated_flag_value(default: tuple[str, ...] | None):
+    pytest.importorskip("click")
+    from click.testing import CliRunner
+
+    from clinspector.synthesis import synth_argparse, synth_click
+
+    param = Param(
+        name="x", opts=["--add"], is_flag=True, multiple=True, flag_value="a", default=default
+    )
+    info = CommandInfo(name="tool", params=[param], subcommands={"run": CommandInfo(name="run")})
+    namespace = synth_argparse.create_parser(info).parse_args(["--add", "--add", "run"])
+    assert namespace.x == [*(default or ()), "a", "a"]
+    calls, handler = _recorder()
+    group = synth_click.create_group(info, handler=handler)
+    result = CliRunner().invoke(group, ["--add", "--add", "run"])
+    assert result.exit_code == 0, result.output
+    assert calls[0] == ("tool", {"x": ("a", "a")})

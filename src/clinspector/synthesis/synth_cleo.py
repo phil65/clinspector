@@ -8,7 +8,7 @@ from cleo.helpers import argument, option
 from cleo.io.inputs.argument import Argument
 
 from clinspector.models.commandinfo import is_positional
-from clinspector.synthesis import is_help_param
+from clinspector.synthesis import is_help_param, stored_value
 
 
 if TYPE_CHECKING:
@@ -80,9 +80,12 @@ def _param_to_config(param: Param) -> tuple[Argument | Option, dict[str, str]]:
 
 def _option_value(param: Param, value: Any) -> Any:
     """Return what the option `param` stands for, `value` is what Cleo has for it."""
-    if param.opts:
+    if not param.is_flag or param.count or (param.opts and param.secondary_opts):
         return value
-    return False if value else param.default  # only `--no-cache`
+    stored = stored_value(param)
+    if value:
+        return stored
+    return False if stored is True and param.default is None else param.default
 
 
 def _create_command_class(

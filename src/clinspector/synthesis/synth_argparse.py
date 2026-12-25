@@ -4,7 +4,7 @@ import argparse
 from typing import TYPE_CHECKING, Any
 
 from clinspector.models.commandinfo import is_positional
-from clinspector.synthesis import is_help_param
+from clinspector.synthesis import is_help_param, stored_value
 
 
 if TYPE_CHECKING:
@@ -15,6 +15,21 @@ if TYPE_CHECKING:
 def _help(text: str | None) -> str | None:
     """Escape `%` for argparse, which treats help strings as format strings."""
     return text.replace("%", "%%") if text else text
+
+
+def _flag_action(param: Param) -> dict[str, Any]:
+    """Return the argparse action and the default for a flag."""
+    value, default = stored_value(param), param.default
+    if param.opts and param.secondary_opts:
+        return {"action": argparse.BooleanOptionalAction, "default": default or False}
+    if value is True:
+        return {"action": "store_true", "default": default or False}
+    if value is False:
+        return {"action": "store_false", "default": default}
+    if param.multiple:
+        default = list(default) if isinstance(default, tuple) else default  # it's appended to
+        return {"action": "append_const", "const": value, "default": default}
+    return {"action": "store_const", "const": value, "default": default}
 
 
 def _add_param(parser: argparse.ArgumentParser, param: Param) -> None:
@@ -42,18 +57,10 @@ def _add_param(parser: argparse.ArgumentParser, param: Param) -> None:
         if param.count:
             kwargs["action"] = "count"
             kwargs.pop("metavar", None)
-        elif not param.opts:  # only `--no-cache`
-            kwargs["action"] = "store_false"
-            kwargs.pop("metavar", None)
-            kwargs.pop("choices", None)
         elif param.is_flag:
-            kwargs["action"] = (
-                argparse.BooleanOptionalAction if param.secondary_opts else "store_true"
-            )
+            kwargs |= _flag_action(param)
             kwargs.pop("metavar", None)
             kwargs.pop("choices", None)
-            if param.default is None:
-                kwargs["default"] = False
         else:
             if param.multiple:
                 kwargs["action"] = "append"
