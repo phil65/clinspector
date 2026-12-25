@@ -1,4 +1,6 @@
+import decimal
 import enum
+import fractions
 import importlib
 import importlib.metadata
 import json
@@ -796,3 +798,43 @@ def test_typer_parameters_validated_by_pydantic_pass_through(load_app: ModuleFac
         "optional": _CONVERTED,
         "items": _CONVERTED,
     }
+
+
+_INFINITE_MODULE = """
+import math
+import click
+
+def show(value): ...
+
+app = click.Group(commands=[
+    click.Command(name, callback=show, params=[click.Option(["--value"], **settings)])
+    for name, settings in {
+        "bound": {"type": click.FloatRange(0.0, math.inf), "default": 1.0},
+        "default": {"type": float, "default": math.inf},
+        "items": {"type": float, "multiple": True, "default": [1.0, math.nan]},
+    }.items()
+])
+"""
+
+
+def test_infinite_numbers_are_not_in_the_manifest(load_app: ModuleFactory):
+    """`Infinity` and `NaN` aren't JSON, clapshim can't read them."""
+    pytest.importorskip("click")
+    app = load_app(_INFINITE_MODULE).app
+    assert _dispatches(app) == {
+        "bound": "direct",
+        "default": _DYNAMIC_DEFAULT,
+        "items": _DYNAMIC_DEFAULT,
+    }
+    manifest = export_manifest(app, name="tool")
+    json.dumps(manifest, allow_nan=False)
+    bound = manifest["command"]["subcommands"]["bound"]["params"][0]
+    assert (bound["min"], bound["max"]) == (0.0, None)
+
+
+def test_range_bounds_of_other_number_types():
+    from clinspector.synthesis.synth_clap import _json_number
+
+    assert _json_number(decimal.Decimal("0.5")) == 0.5  # noqa: PLR2004
+    assert _json_number(fractions.Fraction(1, 2)) == 0.5  # noqa: PLR2004
+    assert _json_number(decimal.Decimal("-Infinity")) is None
