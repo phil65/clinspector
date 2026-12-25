@@ -34,6 +34,8 @@ def _parse_argument(argument: Argument, name: str) -> param.Param:
     # the number of words for one value, and whether there can be several values
     words, multiple = argument.token_count()
     open_ended = positional or bool(argument.parameter.consume_multiple)  # `--tags a b c`
+    # `is_flag()` is False for `bool | None`, but such an option takes no value either
+    is_flag = argument.is_flag() or (not positional and _strip_optional(hint) is bool)
     return param.Param(
         name=name,
         help=argument.parameter.help or None,
@@ -41,8 +43,8 @@ def _parse_argument(argument: Argument, name: str) -> param.Param:
         required=bool(argument.required),
         opts=opts,
         secondary_opts=negatives if not positional else [],
-        is_flag=argument.is_flag(),
-        flag_value=argument.is_flag() and not argument.parameter.count,
+        is_flag=is_flag,
+        flag_value=is_flag and not argument.parameter.count,
         param_type_name="argument" if positional else "option",
         multiple=multiple,
         count=bool(argument.parameter.count),
