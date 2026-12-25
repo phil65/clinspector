@@ -306,3 +306,17 @@ def test_introspected_arguments_stay_arguments(framework: str):
         arguments = {p.name for p in synthesized.params if not p.is_option}
         assert arguments == {"src", "version"}
         assert "src" not in {p.name for p in synthesized.params if p.is_option}
+
+
+def test_argparse_hidden_command():
+    from clinspector.synthesis.synth_argparse import create_parser
+
+    commands = [
+        CommandInfo(name="build", description="Build it."),
+        CommandInfo(name="internal", description="Not for users.", hidden=True),
+    ]
+    info = CommandInfo(name="tool", subcommands={c.name: c for c in commands})
+    help_text = create_parser(info).format_help()
+    assert "Build it." in help_text
+    assert "SUPPRESS" not in help_text
+    assert "Not for users." not in help_text

@@ -2,6 +2,7 @@
 
 from collections.abc import Sequence
 import contextlib
+import re
 import types
 import typing
 from typing import TYPE_CHECKING, Any
@@ -104,7 +105,7 @@ def subcommands(command: Any, ctx: Any) -> dict[str, Any]:
     if not hasattr(command, "list_commands"):
         return result
     try:
-        listed = command.list_commands(ctx)
+        listed = list(command.list_commands(ctx))
     except Exception, SystemExit:
         logger.warning("Could not list the subcommands of %r", command.name, exc_info=True)
         return result
@@ -117,7 +118,13 @@ def subcommands(command: Any, ctx: Any) -> dict[str, Any]:
         else:
             if sub is not None:
                 result[name] = sub
-    return result
+    # some groups register a command as `build | b` and list it as `build`
+    shown = {id(result.get(name)) for name in listed}
+    return {
+        name: sub
+        for name, sub in result.items()
+        if name in listed or id(sub) not in shown or not re.search(r"[\s|,]", name)
+    }
 
 
 _CLICK_TYPE_NAMES = {

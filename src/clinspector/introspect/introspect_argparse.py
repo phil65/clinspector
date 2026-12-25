@@ -9,16 +9,6 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
 
-_FLAG_ACTIONS = (
-    argparse._StoreTrueAction,
-    argparse._StoreFalseAction,
-    argparse._StoreConstAction,
-    argparse._AppendConstAction,
-    argparse._CountAction,
-    argparse._HelpAction,
-    argparse._VersionAction,
-    argparse.BooleanOptionalAction,
-)
 _MULTIPLE_ACTIONS = (argparse._AppendAction, argparse._AppendConstAction, argparse._ExtendAction)
 
 
@@ -112,7 +102,7 @@ def _parse_action(action: argparse.Action, formatter: argparse.HelpFormatter) ->
         secondary_opts=secondary_opts,
         nargs=1 if action.nargs is None else action.nargs,
         required=action.required,
-        is_flag=isinstance(action, _FLAG_ACTIONS),
+        is_flag=action.nargs == 0,
         count=isinstance(action, argparse._CountAction),
         multiple=isinstance(action, _MULTIPLE_ACTIONS),
         flag_value=_flag_value(action),
@@ -139,7 +129,8 @@ def parse(
     Args:
         parser: The parser to inspect.
         name: The command name (defaults to the parser's `prog`).
-        help_text: Help text used if the parser has no description (subparser help).
+        help_text: Help text used if the parser has no description (subparser help), or
+            `argparse.SUPPRESS` for a hidden command.
         deprecated: Whether the command is marked as deprecated.
     """
     subcommands: dict[str, commandinfo.CommandInfo] = {}
@@ -152,17 +143,20 @@ def parse(
             continue
         helps = {a.dest: _expand_help(formatter, a) for a in action._choices_actions}
         deprecated_names = getattr(action, "_deprecated", set())
-        seen: set[int] = set()
+        seen: dict[int, str] = {}
         for sub_name, subparser in action.choices.items():
-            if id(subparser) in seen:  # aliases point to the same parser
+            if first := seen.get(id(subparser)):  # aliases point to the same parser
+                subcommands[first].aliases.append(sub_name)
                 continue
-            seen.add(id(subparser))
+            seen[id(subparser)] = sub_name
             subcommands[sub_name] = parse(
                 subparser,
                 name=sub_name,
                 help_text=helps.get(sub_name),
                 deprecated=sub_name in deprecated_names,
             )
+    if hidden := help_text == argparse.SUPPRESS:
+        help_text = None
     func: Any = parser.get_default("func")
     return commandinfo.CommandInfo(
         name=name or parser.prog,
@@ -172,6 +166,7 @@ def parse(
         subcommands=subcommands,
         epilog=_expand_prog(parser.epilog, parser.prog),
         deprecated=deprecated,
+        hidden=hidden,
         callback=func if callable(func) else None,
     )
 
