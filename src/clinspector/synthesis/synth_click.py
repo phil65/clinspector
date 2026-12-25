@@ -3,7 +3,7 @@
 import re
 from typing import TYPE_CHECKING, Any
 
-from clinspector.synthesis import is_help_param
+from clinspector.synthesis import by_param_name, is_help_param, python_name
 
 
 if TYPE_CHECKING:
@@ -53,7 +53,7 @@ def _create_param(param_info: Param) -> click.Parameter:
 
     if param_info.is_option and param_info.opts:  # It's an option
         decls = list(param_info.opts)
-        if param_info.secondary_opts:
+        if param_info.is_flag and param_info.secondary_opts:  # not `--empty-tags` of cyclopts
             decls = [f"{decls[0]}/{param_info.secondary_opts[0]}", *decls[1:]]
         kwargs.update(
             help=help_text,
@@ -62,13 +62,15 @@ def _create_param(param_info: Param) -> click.Parameter:
             multiple=param_info.multiple,
             envvar=param_info.envvar,
         )
+        if isinstance(param_info.nargs, int) and param_info.nargs > 1:
+            kwargs["nargs"] = param_info.nargs
         if param_info.default is not None:
             kwargs["default"] = param_info.default
         if param_info.count:
             kwargs["count"] = True
         elif param_info.is_flag and not param_info.secondary_opts:
             kwargs["is_flag"] = True
-        return click.Option([param_info.name, *decls], **kwargs)
+        return click.Option([python_name(param_info), *decls], **kwargs)
 
     # It's an argument
     kwargs["required"] = param_info.required
@@ -78,7 +80,7 @@ def _create_param(param_info: Param) -> click.Parameter:
         kwargs["nargs"] = param_info.nargs
     if param_info.default is not None and not param_info.required:
         kwargs["default"] = param_info.default
-    return click.Argument([param_info.name], **kwargs)
+    return click.Argument([python_name(param_info)], **kwargs)
 
 
 def _create_params(cmd_info: CommandInfo) -> list[click.Parameter]:
@@ -90,7 +92,7 @@ def _callback(cmd_info: CommandInfo, handler: Handler | None) -> Callable[..., A
         return None
 
     def callback(**kwargs: Any) -> Any:
-        return handler(cmd_info, kwargs)
+        return handler(cmd_info, by_param_name(cmd_info, kwargs))
 
     return callback
 

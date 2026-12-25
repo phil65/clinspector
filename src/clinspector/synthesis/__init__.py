@@ -22,3 +22,14 @@ def is_help_param(param: Param) -> bool:
     Frameworks add their own help option, so these are skipped when synthesizing.
     """
     return param.is_help or (param.is_flag and bool(param.opts) and set(param.opts) <= _HELP_OPTS)
+
+
+def python_name(param: Param) -> str:
+    """The name of `param` as an identifier (cyclopts has names like `source.host`)."""
+    return param.name.replace(".", "__")
+
+
+def by_param_name(cmd_info: CommandInfo, values: dict[str, Any]) -> dict[str, Any]:
+    """Return `values`, given by `python_name()`, by the names of the params."""
+    names = {python_name(p): p.name for p in cmd_info.params}
+    return {names.get(name, name): value for name, value in values.items()}

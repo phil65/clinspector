@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import typer
 
-from clinspector.synthesis import is_help_param
+from clinspector.synthesis import by_param_name, is_help_param, python_name
 
 
 if TYPE_CHECKING:
@@ -23,7 +23,11 @@ def _annotation(param: Param) -> Any:
     if param.is_flag:
         return bool
     base: Any = Literal[tuple(param.choices)] if param.choices else str  # ty: ignore[invalid-type-form]
-    return list[base] if param.multiple or param.nargs == -1 else base
+    if param.multiple or param.nargs == -1:
+        return list[base]
+    if isinstance(param.nargs, int) and param.nargs > 1:
+        return tuple[(base,) * param.nargs]  # ty: ignore[invalid-type-form]
+    return base
 
 
 def _typer_param(param: Param) -> Any:
@@ -31,7 +35,7 @@ def _typer_param(param: Param) -> Any:
     default = ... if param.required else param.default
     if param.is_option and param.opts:
         decls = list(param.opts)
-        if param.secondary_opts:
+        if param.is_flag and param.secondary_opts:  # not `--empty-tags` of cyclopts
             decls = [f"{decls[0]}/{param.secondary_opts[0]}", *decls[1:]]
         if param.count and default is None:
             default = 0
@@ -53,7 +57,7 @@ def _create_callback(cmd_info: CommandInfo, handler: Handler | None) -> Callable
     """Create a callback function with a signature matching the command's params."""
     params = [
         inspect.Parameter(
-            name=p.name,
+            name=python_name(p),
             kind=inspect.Parameter.KEYWORD_ONLY,
             default=_typer_param(p),
             annotation=_annotation(p),
@@ -63,7 +67,7 @@ def _create_callback(cmd_info: CommandInfo, handler: Handler | None) -> Callable
     ]
 
     def callback(**kwargs: Any) -> Any:
-        return handler(cmd_info, kwargs) if handler else None
+        return handler(cmd_info, by_param_name(cmd_info, kwargs)) if handler else None
 
     callback.__signature__ = inspect.Signature(params)  # ty: ignore[missing-attribute]
     callback.__name__ = cmd_info.name.replace("-", "_") or "main"

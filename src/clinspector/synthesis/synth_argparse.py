@@ -49,8 +49,11 @@ def _add_param(parser: argparse.ArgumentParser, param: Param) -> None:
             kwargs.pop("choices", None)
             if param.default is None:
                 kwargs["default"] = False
-        elif param.multiple:
-            kwargs["action"] = "append"
+        else:
+            if param.multiple:
+                kwargs["action"] = "append"
+            if isinstance(param.nargs, int) and param.nargs > 1:
+                kwargs["nargs"] = param.nargs
         if param.required:
             kwargs["required"] = True
         parser.add_argument(*param.opts, **kwargs)

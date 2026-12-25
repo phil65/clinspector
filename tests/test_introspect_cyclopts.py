@@ -1,6 +1,7 @@
 """Test file for cyclopts introspection functionality."""
 
-from typing import Annotated, Literal
+import dataclasses
+from typing import Annotated, Any, Literal
 
 import pytest
 from rich.console import Console
@@ -296,3 +297,158 @@ def test_description_without_the_parameter_section():
     assert info["build"].params[0].help == "What to build."
     assert info["clean"].description == "Clean it."
     assert info["undocumented"].description == ""
+
+
+def test_commands_registered_under_another_name():
+    from clinspector.synthesis.synth_clap import export_manifest
+
+    app = cyclopts.App(name="tool", result_action="return_value")
+    remote = cyclopts.App(name="remote-commands")
+    app.command(remote, name="remote")
+
+    @app.command(name="ls")
+    def list_items(folder: str) -> str:
+        return folder
+
+    @remote.command(name=["add", "new"])
+    def add_remote(url: str) -> str:
+        return url
+
+    info = get_info(app)
+    usages = [c.usage for c in info.walk()]
+    assert usages == [
+        "tool COMMAND",
+        "tool remote COMMAND",
+        "tool remote add URL",
+        "tool ls FOLDER",
+    ]
+    assert [c.name for c in info.walk()] == ["tool", "remote", "add", "ls"]
+    assert app(info["ls"].build_cli_command({"folder": "x"})[1:]) == "x"
+    assert app(info["remote"]["add"].build_cli_command({"url": "y"})[1:]) == "y"
+    command = export_manifest(app)["command"]
+    assert command["subcommands"]["ls"]["name"] == "ls"
+
+
+@dataclasses.dataclass
+class Host:
+    host: str = "localhost"
+    size: tuple[int, int] = (1, 1)
+
+
+@dataclasses.dataclass
+class Common:
+    debug: bool = False
+
+
+def _sync_app() -> cyclopts.App:
+    app = cyclopts.App(name="tool", result_action="return_value")
+
+    @app.command
+    def sync(
+        *,
+        source: Host = Host(),  # noqa: B008
+        target: Host = Host(),  # noqa: B008
+        common: Annotated[Common, cyclopts.Parameter(name="*")] = Common(),  # noqa: B008
+        tags: list[str] | None = None,
+    ) -> tuple[object, ...]:
+        return source, target, common, tags
+
+    return app
+
+
+def test_fields_of_dataclasses_have_the_name_of_their_parameter():
+    app = _sync_app()
+    info = get_info(app)["sync"]
+    assert {p.name: p.opts for p in info.params} == {
+        "source.host": ["--source.host"],
+        "source.size": ["--source.size"],
+        "target.host": ["--target.host"],
+        "target.size": ["--target.size"],
+        "common.debug": ["--debug"],
+        "tags": ["--tags"],
+    }
+    command = info.build_cli_command({"target.host": "new", "common.debug": True})
+    assert app(command[1:]) == (Host(), Host("new"), Common(debug=True), None)
+
+
+@pytest.mark.parametrize("framework", ["argparse", "click", "typer", "cappa"])
+def test_fields_of_dataclasses_in_generated_apps(framework: str):
+    """Names with a dot are no identifiers, but the handler gets them."""
+    values: dict[str, Any] = {}
+    info = get_info(_sync_app())
+
+    def handler(_info: object, args: dict[str, object]) -> None:
+        values.update(args)
+
+    argv = ["sync", "--source.host", "a", "--target.host", "b", "--source.size", "3", "4"]
+    argv += ["--tags", "x", "--tags", "y"]
+    if framework == "argparse":
+        from clinspector.synthesis import synth_argparse
+
+        values = vars(synth_argparse.create_parser(info).parse_args(argv))
+        del values["command"]
+    elif framework == "click":
+        pytest.importorskip("click")
+        from clinspector.synthesis import synth_click
+
+        synth_click.create_group(info, handler)(argv, standalone_mode=False)
+    elif framework == "typer":
+        pytest.importorskip("typer")
+        from clinspector.synthesis import synth_typer
+
+        synth_typer.create_app(info, handler)(argv, standalone_mode=False)
+    else:
+        cappa = pytest.importorskip("cappa")
+        from clinspector.synthesis import synth_cappa
+
+        cappa.invoke(synth_cappa.create_class(info, handler), argv=argv)
+    assert (values["source.host"], values["target.host"]) == ("a", "b")
+    assert not values["common.debug"]
+    assert list(values["tags"]) == ["x", "y"]
+    assert [int(v) for v in values["source.size"]] == [3, 4]
+    assert [int(v) for v in values["target.size"]] == [1, 1]
+
+
+def test_number_of_values():
+    app = cyclopts.App(name="tool", result_action="return_value")
+
+    @app.default
+    def main(
+        point: tuple[int, int],
+        /,
+        *rest: str,
+        size: tuple[int, int] | None = None,
+        items: list[tuple[int, str]] | None = None,
+        nums: tuple[int, ...] = (),
+        tags: Annotated[list[str] | None, cyclopts.Parameter(consume_multiple=True)] = None,
+        verbose: Annotated[int, cyclopts.Parameter(count=True)] = 0,
+        debug: bool = False,
+    ) -> dict[str, object]:
+        return {"point": point, "rest": rest, "size": size, "items": items, "nums": nums} | {
+            "tags": tags,
+            "verbose": verbose,
+            "debug": debug,
+        }
+
+    info = get_info(app)
+    assert {p.name: (p.nargs, p.multiple) for p in info.params} == {
+        "point": (2, False),
+        "rest": (-1, True),
+        "size": (2, False),
+        "items": (2, True),
+        "nums": (1, True),
+        "tags": (-1, True),
+        "verbose": (1, False),
+        "debug": (1, False),
+    }
+    args = {
+        "point": (1, 2),
+        "rest": ("x", "y"),
+        "size": (80, 24),
+        "items": [(1, "a"), (2, "b")],
+        "nums": (3, 4, 5),
+        "tags": ["s", "t"],
+        "verbose": 2,
+        "debug": True,
+    }
+    assert app(info.build_cli_command(args)[1:]) == args
