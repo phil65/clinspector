@@ -325,6 +325,7 @@ def _param_to_manifest(p: Param, *, help_heading: str | None = None) -> dict[str
         "clamp": bool(p.clamp),
         "is_eager": bool(p.is_eager),
         "expose_value": bool(p.expose_value),
+        "allow_positional": bool(p.allow_positional),
     }
 
 
