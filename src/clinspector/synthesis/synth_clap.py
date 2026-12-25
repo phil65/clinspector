@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Any, Union, get_args, get_origin
 
 from clinspector.introspect import get_cmd_info
 from clinspector.introspect.help_text import parse_help_text
+from clinspector.models.param import Param
 from clinspector.synthesis import is_help_param
 
 
@@ -34,7 +35,6 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from clinspector.models.commandinfo import CommandInfo
-    from clinspector.models.param import Param
 
 SCHEMA_VERSION = 1
 
@@ -154,6 +154,7 @@ class _CommandExtra:
     context_settings: dict[str, bool] = field(default_factory=dict)
     has_markup: bool = False
     """Whether the help texts are Rich markup (`rich_markup_mode` of Typer)."""
+    version_flags: tuple[str, ...] = ()
 
 
 def _plain_text(markup: str) -> str:
@@ -167,6 +168,27 @@ def _plain_text(markup: str) -> str:
         return Text.from_markup(markup).plain
     except MarkupError:
         return markup
+
+
+def _add_version_option(command: dict[str, Any], opts: list[str], *, hidden: bool) -> None:
+    """Add a version option which `CommandInfo` doesn't have.
+
+    clapshim answers `--version` with the version of the distribution if the manifest has no such
+    option, and leaves it to the program otherwise.
+    """
+    known = {opt for p in command["params"] for opt in (*p["opts"], *p["secondary_opts"])}
+    if opts := [opt for opt in opts if opt not in known]:
+        param = Param(
+            name="program_version",
+            help="Display application version.",
+            opts=opts,
+            is_flag=True,
+            flag_value=True,
+            is_eager=True,
+            expose_value=False,
+            hidden=hidden,
+        )
+        command["params"].append(_param_to_manifest(param))
 
 
 def _extract_param_headings(cmd: Any) -> dict[str, str]:
@@ -293,6 +315,7 @@ def _collect_cyclopts_extras(
         passthrough_reason="values can come from the config of the app"
         if has_config
         else _cyclopts_passthrough_reason(app),
+        version_flags=tuple(app.version_flags),
     )
     for name, sub_info in info.subcommands.items():
         try:
@@ -555,7 +578,7 @@ def _command_to_manifest(
         for alias in sub_cmd.aliases:
             spec = {**subcommands[sub_name], "name": alias, "hidden": True}
             subcommands.setdefault(alias, spec)
-    return {
+    manifest = {
         "name": cmd.name,
         "description": cmd.description and plain(cmd.description),
         "usage": cmd.usage,
@@ -568,6 +591,8 @@ def _command_to_manifest(
         "params": params,
         "subcommands": subcommands,
     }
+    _add_version_option(manifest, list(extra.version_flags), hidden=False)
+    return manifest
 
 
 def export_manifest(
@@ -620,6 +645,9 @@ def export_manifest(
         passthrough_reason=passthrough_reason,
         watched=watched,
     )
+
+    if hasattr(instance, "__cappa__"):  # only the call `cappa.invoke(..., version=...)` tells
+        _add_version_option(command_dict, ["-v", "--version"], hidden=True)
 
     watched_entries = []
     for file_path in sorted(watched):
@@ -805,6 +833,15 @@ def export_from_help(
             continue
         watched_entries.append({"path": str(file_path), "mtime_ns": mtime_ns})
 
+    command = _help_command_to_manifest(
+        root_info,
+        base_cmd=base_cmd,
+        sub_path=[],
+        depth=0,
+        max_depth=max_depth,
+    )
+    # The parser may have missed them, or the help doesn't mention them
+    _add_version_option(command, ["-V", "-v", "--version"], hidden=True)
     return {
         "schema_version": SCHEMA_VERSION,
         "name": cmd_name,
@@ -815,13 +852,7 @@ def export_from_help(
             "attr": entrypoint_attr,
         },
         "watched_files": watched_entries,
-        "command": _help_command_to_manifest(
-            root_info,
-            base_cmd=base_cmd,
-            sub_path=[],
-            depth=0,
-            max_depth=max_depth,
-        ),
+        "command": command,
     }
 
 
