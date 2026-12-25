@@ -1,11 +1,14 @@
 """Tests for parsing raw help text."""
 
 import argparse
+import io
 import pathlib
+from typing import Annotated, Literal
 
 import pytest
+from rich.console import Console
 
-from clinspector import parse_help_text
+from clinspector import CommandInfo, parse_help_text
 
 
 RESOURCES = pathlib.Path(__file__).parent / "resources"
@@ -219,3 +222,137 @@ GNU options:
     ]
     assert info.params[1].help == ("Ignore the package index (only look at --find-links instead).")
     assert (info.params[3].help or "").endswith("not together with --all or -A")
+
+
+def test_real_typer_help():
+    """Typer prints its sections as panels."""
+    typer = pytest.importorskip("typer")
+    from typer.testing import CliRunner
+
+    app = typer.Typer(name="tool", help="A tool.", epilog="Made for tests.")
+
+    @app.command()
+    def install(
+        names: Annotated[list[str], typer.Argument(help="What to install.")],
+        index: Annotated[str, typer.Argument(metavar="URL")] = "https://x",
+        dev: Annotated[
+            bool, typer.Option("--dev", "-D", help="As a dependency for development.")
+        ] = False,
+        only: Annotated[str, typer.Option("-o", help="Only this.")] = "",
+        mode: Literal["fast", "slow"] = "fast",
+        num: Annotated[int, typer.Option(min=1, max=5)] = 1,
+        color: Annotated[bool, typer.Option("--color/--no-color")] = True,
+        tag: Annotated[list[str], typer.Option(help="Tags.")] = ...,
+        proxy: Annotated[str, typer.Option(rich_help_panel="Network & co")] = "",
+    ) -> None:
+        """Install packages."""
+
+    @app.command(rich_help_panel="Other things")
+    def clean() -> None:
+        """Clean up."""
+
+    def parse(*args: str) -> CommandInfo:
+        output = CliRunner().invoke(app, [*args, "--help"], env={"COLUMNS": "80"}).output
+        assert "╭─" in output
+        return parse_help_text(output)
+
+    info = parse()
+    assert (info.name, info.description, info.epilog) == ("tool", "A tool.", "Made for tests.")
+    assert {c.name: c.description for c in info.subcommands.values()} == {
+        "install": "Install packages.",
+        "clean": "Clean up.",
+    }
+    params = {p.name: p for p in parse("install").params}
+    assert {n: p.opts for n, p in params.items() if p.is_option} == {
+        "dev": ["--dev", "-D"],
+        "o": ["-o"],
+        "mode": ["--mode"],
+        "num": ["--num"],
+        "color": ["--color", "--no-color"],
+        "tag": ["--tag"],
+        "help": ["--help"],
+        "proxy": ["--proxy"],
+    }
+    assert {n for n, p in params.items() if p.is_flag} == {"dev", "color", "help"}
+    assert {n for n, p in params.items() if not p.is_option} == {"names", "url"}
+    assert params["names"].help == "What to install. [required]"
+    assert params["o"].help == "Only this."
+    assert params["mode"].choices == ["fast", "slow"]
+    assert params["num"].type == "int"
+
+
+def test_real_cyclopts_help():
+    cyclopts = pytest.importorskip("cyclopts")
+    app = cyclopts.App(name="tool", help="A tool.")
+
+    @app.command
+    def build(
+        src: str,
+        /,
+        target: Annotated[str, cyclopts.Parameter(help=f"{'Long ' * 9}text, see --level.")] = "x",
+        *,
+        flag: bool = False,
+        level: int,
+    ) -> None:
+        """Build it."""
+
+    def parse(*args: str) -> CommandInfo:
+        output = io.StringIO()
+        app.help_print(args, console=Console(file=output, width=80))
+        return parse_help_text(output.getvalue())
+
+    info = parse()
+    assert info.description == "A tool."
+    assert {c.name: c.description for c in info.subcommands.values()} == {"build": "Build it."}
+    params = {p.name: p for p in parse("build").params}
+    assert {n: p.opts for n, p in params.items()} == {
+        "src": [],
+        "target": ["--target"],
+        "flag": ["--flag", "--no-flag"],
+        "level": ["--level"],
+    }
+    assert {n for n, p in params.items() if p.is_flag} == {"flag"}
+    assert "text, see --level." in (params["target"].help or "")
+
+
+RICH_CLICK_HELP = """\
+ Usage: tool [OPTIONS] COMMAND [ARGS]...
+
+╭─ Options ──────────────────────────────────────────────────────────────────────╮
+│    --debug/--no-debug                           Debug mode.                    │
+│ *  --name              -n  TEXT                 A name. [required]             │
+│    --kind                  [a|b]                                               │
+│    --size                  INTEGER RANGE        The size.                      │
+│                            [1<=x<=5]                                           │
+│                        -x  TEXT                 Not together with              │
+│                                                 --name.                        │
+╰────────────────────────────────────────────────────────────────────────────────╯
+╭─ Commands ─────────────────────────────────────────────────────────────────────╮
+│ sub                  HTTP                                                      │
+╰────────────────────────────────────────────────────────────────────────────────╯
+"""
+
+
+def test_rich_click_panels():
+    info = parse_help_text(RICH_CLICK_HELP)
+    params = {p.name: p for p in info.params}
+    assert {n: p.opts for n, p in params.items()} == {
+        "debug": ["--debug", "--no-debug"],
+        "name": ["--name", "-n"],
+        "kind": ["--kind"],
+        "size": ["--size"],
+        "x": ["-x"],
+    }
+    assert params["name"].metavar == "TEXT"
+    assert params["debug"].is_flag
+    assert params["kind"].choices == ["a", "b"]
+    assert params["x"].help == "Not together with --name."
+    assert {c.name: c.description for c in info.subcommands.values()} == {"sub": "HTTP"}
+
+
+def test_section_of_arguments():
+    """Such a section has arguments (clap) or options, depending on the program."""
+    info = parse_help_text("Usage: tool <FILE>\n\nArguments:\n  <FILE>  The file\n")
+    assert [(p.name, p.help) for p in info.params] == [("file", "The file")]
+    info = parse_help_text("Usage: tool\n\nArguments:\n  -v, --verbose  More output\n")
+    assert [p.opts for p in info.params] == [["-v", "--verbose"]]

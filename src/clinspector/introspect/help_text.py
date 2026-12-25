@@ -17,6 +17,12 @@ _USAGE_RE = re.compile(r"^\s*usage:\s*(.*)$", re.IGNORECASE)
 _SECTION_RE = re.compile(r"^(?P<title>[A-Za-z][\w ()/-]*):\s*$")
 # term and help are separated by at least two spaces (or the term is alone on its line)
 _ENTRY_RE = re.compile(r"^(?P<indent>\s+)(?P<term>\S(?:.*?\S)?)(?:\s{2,}(?P<help>\S.*))?$")
+# the panels of typer, rich-click and cyclopts
+_PANEL_TITLE_RE = re.compile(r"^\s*╭─+ (?P<title>\S.*?) ─+╮\s*$")
+_PANEL_ROW_RE = re.compile(r"^\s*│ (?P<row>.*?)\s*│\s*$")
+_PANEL_END_RE = re.compile(r"^\s*╰─+╯\s*$")
+# `<str>`, `<int range> [1<=x<=5]`, `INTEGER RANGE`, `[a|b]`
+_PANEL_TYPE_RE = re.compile(r"(<.+>|[A-Z][A-Z_ ]*)( \[.+\])?|\[[^\]:]+\|[^\]:]+\]")
 _CHOICES_RE = re.compile(r"^[\[{](?P<choices>[^\]}]+[|,][^\]}]+)[\]}]$")
 _TOKEN_RE = re.compile(r"\{[^}]*\}|\[[^\]]*\]|<[^>]*>|[^\s,]+")
 _OPTION_RE = re.compile(r"--?[\w?#]")  # `-x`, `--long` (not a `- item` of a help text)
@@ -45,6 +51,8 @@ def _section_kind(title: str) -> str | None:
         return "commands"
     if "positional" in title:
         return "positional"
+    if title == "arguments":
+        return "arguments"
     return "options"  # argparse prints a section for every argument group, with any title
 
 
@@ -83,6 +91,75 @@ def _parse_entries(lines: list[str], *, options: bool = False) -> list[_Entry]:
         help_column = match.start("help") if help_text else None
         entries.append(_Entry(term, help_text, indent, help_column))
     return entries
+
+
+def _panel_term(row: str, kind: str | None) -> tuple[str, int]:
+    """Return the first columns of a panel row as one term, and where its help starts.
+
+    Options (`--name`, `-n`, `<str>`) and arguments have up to three columns before the help.
+    """
+    parts: list[str] = []
+    for match in re.finditer(r"\S+(?: \S+)*", row):  # two spaces between columns
+        cell = match[0]
+        is_type = kind != "commands" and _PANEL_TYPE_RE.fullmatch(cell)
+        if parts and not is_type and not cell.startswith("-"):
+            return " ".join(parts), match.start()
+        if is_type and kind != "options" and parts:
+            continue  # only the name of an argument
+        if is_type:
+            cell = re.sub(r"( RANGE)? \[.+\]$", "", cell)
+            if element := re.fullmatch(r"<list\[(.+)\]>", cell):
+                cell = f"<{element[1]}>"
+                if parts and parts[0].startswith("-"):
+                    parts[0] += "..."  # as clap marks repeatable options
+            if "|" in cell:
+                cell = f"[{cell[1:-1]}]"
+        elif "--no-" in cell:  # cyclopts: a flag, although `FLAG --flag --no-flag` has a name
+            cell = re.sub(r"^[A-Z][\w-]* (?=--)", "", cell).replace("/", " / ")
+        if cell not in {"<bool>", "BOOLEAN"}:
+            parts.append(cell)
+    return " ".join(parts), len(row)
+
+
+def _panel_section(title: str, rows: list[str], has_commands: bool) -> list[str]:
+    """Return a panel as lines of a section with a title `_section_kind()` knows."""
+    kind = _section_kind(title)
+    if kind == "options" and not any(row.lstrip(" *").startswith("-") for row in rows):
+        kind = "commands" if has_commands else "positional"  # a group with its own title
+    lines = [f"{kind or 'examples'}:"]
+    help_column = 0
+    for raw_row in rows:
+        row = raw_row.replace("* ", "  ", 1) if raw_row.startswith("* ") else raw_row  # required
+        text = row.lstrip()
+        indent = len(row) - len(text)
+        # an option without a long form is in the second column
+        if indent <= 5 or (text.startswith("-") and indent < help_column):  # noqa: PLR2004
+            term, start = _panel_term(row, kind)
+            help_column = start if start < len(row) else help_column
+            lines.append(f"  {term:<{start}}{row[start:]}".rstrip())
+        elif text:
+            lines.append(f"  {' ' * max(help_column, 6)}{text}")
+    return lines
+
+
+def _without_panels(lines: list[str]) -> list[str]:
+    """Rewrite the panels of typer, rich-click and cyclopts as sections."""
+    has_commands = any(_USAGE_RE.match(line) and "COMMAND" in line for line in lines)
+    result: list[str] = []
+    title = None
+    rows: list[str] = []
+    after_panel = False
+    for line in lines:
+        if match := _PANEL_TITLE_RE.match(line):
+            title, rows, after_panel = match["title"], [], True
+        elif title and (match := _PANEL_ROW_RE.match(line)):
+            rows.append(match["row"])
+        elif title and _PANEL_END_RE.match(line):
+            result += _panel_section(title, rows, has_commands)
+            title = None
+        else:  # typer indents its epilog, too
+            result.append(line.strip() if after_panel else line)
+    return result
 
 
 def _guess_type(metavar: str) -> str:
@@ -185,7 +262,7 @@ def parse_help_text(text: str) -> CommandInfo:
     Args:
         text: The help text (ANSI color codes are stripped).
     """
-    lines = _ANSI_RE.sub("", text).expandtabs().splitlines()
+    lines = _without_panels(_ANSI_RE.sub("", text).expandtabs().splitlines())
     usage, usage_start, usage_end = _usage_block(lines)
     prog = _prog_name(usage, lines)
 
@@ -221,7 +298,11 @@ def parse_help_text(text: str) -> CommandInfo:
         if name and name not in subcommands:
             subcommands[name] = CommandInfo(name=name, description=help_text)
 
-    for kind, section_lines in sections:
+    for title_kind, section_lines in sections:
+        kind = title_kind
+        if kind == "arguments":  # some programs list their options below this title
+            has_options = any(line.lstrip().startswith("-") for line in section_lines)
+            kind = "options" if has_options else "positional"
         entries = _parse_entries(section_lines, options=kind == "options")
         for entry in entries:
             if kind == "options":
@@ -239,7 +320,7 @@ def parse_help_text(text: str) -> CommandInfo:
                         for name in re.split(r"[|,]", match["choices"]):
                             add_command(name.strip(), "")
                 else:
-                    name = entry.term.strip("<>[]").lower()
+                    name = entry.term.split()[0].removesuffix("...").strip("<>[]").lower()
                     params.append(
                         Param(
                             name=name,
