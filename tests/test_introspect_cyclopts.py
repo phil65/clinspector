@@ -452,3 +452,25 @@ def test_number_of_values():
         "debug": True,
     }
     assert app(info.build_cli_command(args)[1:]) == args
+
+
+def test_optional_bool():
+    app = cyclopts.App(name="tool", result_action="return_value")
+
+    @app.default
+    def main(
+        *files: str,
+        cache: bool | None = None,
+        color: Annotated[bool | None, cyclopts.Parameter(name="--colour")] = None,
+    ) -> dict[str, object]:
+        return {"files": files, "cache": cache, "color": color}
+
+    info = get_info(app)
+    params = {p.name: p for p in info.params}
+    assert params["cache"].is_flag
+    assert params["color"].is_flag
+    assert params["cache"].secondary_opts == ["--no-cache"]
+    values = {"files": ["a"], "cache": False, "color": True}
+    command = info.build_cli_command(values)  # `--cache False` was `cache=True` and a file
+    result = app(command[1:], exit_on_error=False, print_error=False)
+    assert result == values | {"files": ("a",)}
