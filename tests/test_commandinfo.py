@@ -79,13 +79,14 @@ def test_to_dict_roundtrip():
         ((1, "a", None), [1, "a", None]),
         ({"b", "a"}, ["a", "b"]),
         ({"x": [pathlib.PurePosixPath("c")]}, {"x": ["c"]}),
+        (float("-inf"), "-inf"),
         (lambda: "computed", None),
         (sys.stdin, None),  # `to_dict()` failed: can't be copied
     ],
 )
 def test_defaults_in_to_dict_are_json(default: object, expected: object):
     info = CommandInfo(name="tool", params=[Param(name="x", opts=["--x"], default=default)])
-    data = json.loads(json.dumps(info.to_dict()))
+    data = json.loads(json.dumps(info.to_dict(), allow_nan=False))
     assert CommandInfo.from_dict(data).params[0].default == expected
 
 
