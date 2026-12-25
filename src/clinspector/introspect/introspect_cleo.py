@@ -55,6 +55,7 @@ def _parse_command(command: Command, name: str | None = None) -> commandinfo.Com
         usage=command.synopsis().strip() or cmd_name,
         params=params,
         hidden=command.hidden,
+        aliases=list(command.aliases),
         callback=command.handle,
     )
 

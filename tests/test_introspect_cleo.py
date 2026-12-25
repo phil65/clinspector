@@ -4,7 +4,8 @@ from typing import ClassVar
 
 import pytest
 
-from clinspector import get_cmd_info
+from clinspector import CommandInfo, get_cmd_info
+from clinspector.synthesis.synth_clap import export_manifest
 
 
 pytest.importorskip("cleo")
@@ -78,11 +79,31 @@ class DeployCommand(Command):
         return 0
 
 
-def test_aliases_are_skipped(app: Application):
+def test_aliases_are_no_commands(app: Application):
     app.add(DeployCommand())
     info = get_cmd_info(app)
     assert info
     assert [n for n in info.subcommands if n.startswith("d")] == ["deploy"]
+    assert info["deploy"].aliases == ["dep", "d"]
+    assert CommandInfo.from_dict(info.to_dict()) == info
+
+
+def test_lookup_by_alias(app: Application):
+    """The root app was returned for an alias."""
+    app.add(DeployCommand())
+    info = get_cmd_info(app)
+    assert info
+    for name in ("deploy", "d", "tool.dep"):
+        assert get_cmd_info(app, name) == info["deploy"] == info["d"]
+    assert get_cmd_info(app, "unknown") == info
+
+
+def test_aliases_in_the_manifest(app: Application):
+    """Clapshim rejects names that are not in it."""
+    app.add(DeployCommand())
+    commands = export_manifest(app)["command"]["subcommands"]
+    for alias in ("dep", "d"):
+        assert commands[alias] == {**commands["deploy"], "name": alias, "hidden": True}
 
 
 def test_style_tags_are_removed(app: Application):

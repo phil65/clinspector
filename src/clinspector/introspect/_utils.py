@@ -1,6 +1,7 @@
 """Helpers shared by the framework introspection modules."""
 
 from collections.abc import Sequence
+import contextlib
 import types
 import typing
 from typing import TYPE_CHECKING, Any
@@ -27,7 +28,7 @@ def usage_width(terminal_width: int | None = None, max_content_width: int | None
 def resolve_command(info: CommandInfo, command: str | None) -> CommandInfo:
     """Return the subcommand of `info` addressed by `command`.
 
-    `command` may be a subcommand name, a dotted path (`"group.sub"`) or a path that
+    `command` may be a subcommand name or alias, a dotted path (`"group.sub"`) or a path that
     starts with the name of the root command (`"tool.group.sub"`). An exact key match
     (frameworks like cleo use names containing spaces) wins over path splitting.
 
@@ -39,16 +40,17 @@ def resolve_command(info: CommandInfo, command: str | None) -> CommandInfo:
     """
     if not command:
         return info
-    if command in info.subcommands:
+    with contextlib.suppress(KeyError):
         return info[command]
     parts = command.split(".")
     if parts[0] == info.name and parts[0] not in info.subcommands:
         parts = parts[1:]
     current = info
-    for part in parts:
-        if part not in current.subcommands:
-            return info
-        current = current[part]
+    try:
+        for part in parts:
+            current = current[part]
+    except KeyError:
+        return info
     return current
 
 
