@@ -2,6 +2,7 @@ import argparse
 import dataclasses
 import enum
 import os
+import re
 import subprocess
 from typing import TYPE_CHECKING, Any
 
@@ -36,6 +37,31 @@ def _is_flag_value(value: Any, flag_value: Any) -> bool:
     return bool(value == flag_value) or str(value) == str(flag_value)
 
 
+def _has_dash(word: str, opts: list[str]) -> bool:
+    """Whether `word` starts like an option of a command with the options `opts`."""
+    return len(word) > 1 and word[0] in {"-", *(o[0] for o in opts)}
+
+
+def _is_negative_number(word: str, opts: list[str]) -> bool:
+    """Whether `word` can only be a number (there's no option like `-1`)."""
+    is_number = re.fullmatch(r"-\d+(\.\d+)?", word) is not None
+    return is_number and not any(o[1:2].isdigit() for o in opts)
+
+
+def _joined(p: Param, value: str) -> str:
+    """Return the option `p` and a value with a leading dash as one word."""
+    if p.value_optional and len(value) > 1:
+        # click never takes such a word as the value here, not even in `--opt=value`
+        msg = f"{value!r} can't be passed to {p.opts[0]!r}: the value of this option is optional"
+        raise ValueError(msg)
+    if long := next((o for o in p.opts if len(o) > 2), None):  # noqa: PLR2004
+        return f"{long}={value}"
+    if "=" in value:  # cappa splits `-xVALUE` at the `=`
+        msg = f"{value!r} can't be passed to {p.opts[0]!r}: the option has no long form"
+        raise ValueError(msg)
+    return f"{p.opts[0]}{value}"
+
+
 def _stores_value(p: Param, value: Any, shared_name: bool) -> bool:
     """Whether giving the flag `p` sets its parameter to `value`."""
     if shared_name:  # feature switches (`--upper` / `--lower`) and `--x` / `--no-x` pairs
@@ -47,8 +73,15 @@ def _stores_value(p: Param, value: Any, shared_name: bool) -> bool:
     return value is True or _is_flag_value(value, p.flag_value)
 
 
-def _option_parts(p: Param, value: Any, shared_name: bool) -> list[str]:
-    """Return the command line parts that set the option `p` to `value`."""
+def _option_parts(p: Param, value: Any, shared_name: bool, opts: list[str]) -> list[str]:
+    """Return the command line parts that set the option `p` to `value`.
+
+    Args:
+        p: The option.
+        value: The value to set.
+        shared_name: Whether other params have the same name.
+        opts: All options of the command.
+    """
     values = _as_list(value)
     if p.count:
         return p.opts[:1] * int(value)
@@ -57,11 +90,27 @@ def _option_parts(p: Param, value: Any, shared_name: bool) -> list[str]:
     if p.is_flag:
         return p.opts[:1] * sum(_stores_value(p, v, shared_name) for v in values)
     if _takes_one_value(p):
-        return [part for v in values for part in (p.opts[0], str(v))]
+        parts: list[str] = []
+        for v in map(str, values):
+            # cleo doesn't take a separate `-` as value either
+            parts += [_joined(p, v)] if v == "-" or _has_dash(v, opts) else [p.opts[0], v]
+        return parts
     # all values follow the option; a list of lists gives the option several times
     nested = p.multiple and all(isinstance(v, list | tuple) for v in values)
     occurrences = values if nested else [values]
-    return [part for vs in occurrences if vs for part in (p.opts[0], *map(str, vs))]
+    parts = []
+    for words in ([str(v) for v in occurrence] for occurrence in occurrences):
+        if len(words) == 1 and _has_dash(words[0], opts):
+            parts.append(_joined(p, words[0]))
+            continue
+        if _is_open_ended(p):
+            for word in words:
+                if _has_dash(word, opts) and not _is_negative_number(word, opts):
+                    msg = f"{word!r} can't be passed to {p.opts[0]!r} together with other values"
+                    raise ValueError(msg)
+        if words:
+            parts += [p.opts[0], *words]
+    return parts
 
 
 @dataclasses.dataclass
@@ -184,11 +233,17 @@ class CommandInfo:
         (`--x/--no-x`) emits the secondary one. Other flags are emitted if they store the
         given value (`Param.flag_value`).
 
+        Values with a leading dash (negative numbers, file names) are passed as
+        `--opt=value`, for arguments all options come first, followed by `--`.
+
         Args:
             args: Dictionary of parameter name to value mappings
 
         Returns:
             List of command parts ready for subprocess execution
+
+        Raises:
+            ValueError: If there's no way to pass a value with a leading dash
         """
         args = args or {}
         names = [p.name for p in self.params]
@@ -196,19 +251,29 @@ class CommandInfo:
         options: list[str] = []
         arguments: list[str] = []
         separate = False
+        remainder: Param | None = None  # an `argparse.REMAINDER` given as first argument
+        opts = [o for p in self.params if p.is_option for o in (*p.opts, *p.secondary_opts) if o]
         for p in self.params:
             value = args.get(p.name)
             if value is None:
                 continue
             if _is_positional(p):
                 new = [str(v) for v in _as_list(value)]
+                is_remainder = p.nargs == argparse.REMAINDER
+                if is_remainder and new and not arguments:
+                    remainder = p
                 arguments += new
+                # a remainder takes everything after its first word
+                separate |= any(_has_dash(v, opts) for v in (new[:1] if is_remainder else new))
             else:
-                new = _option_parts(p, value, shared_name=names.count(p.name) > 1)
+                new = _option_parts(p, value, names.count(p.name) > 1, opts)
                 options += new
                 # the option would take the arguments following it as well
                 separate |= _is_open_ended(p)
             parts += new
+        if separate and remainder:  # argparse would add the `--` to the values
+            msg = f"The values of {remainder.name!r} can't be separated from the options"
+            raise ValueError(msg)
         if separate and arguments:
             return [*self.full_path, *options, "--", *arguments]
         return [*self.full_path, *parts]
@@ -233,6 +298,7 @@ class CommandInfo:
             Completed process with results
 
         Raises:
+            ValueError: If there's no way to pass a value with a leading dash
             subprocess.CalledProcessError: If check=True and process returns non-zero
         """
         cmd_parts = self.build_cli_command(args)

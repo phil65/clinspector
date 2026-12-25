@@ -45,6 +45,7 @@ def _parse_param(p: click.Parameter, ctx: click.Context) -> param.Param:
     dct["is_help"] = is_help_option(p)
     if not dct.get("is_flag"):
         dct["flag_value"] = False  # click reports None for options that are no flags
+        dct["value_optional"] = bool(getattr(p, "_flag_needs_value", False))
     return param.Param(**dct)
 
 

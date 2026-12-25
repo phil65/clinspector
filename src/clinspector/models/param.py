@@ -68,6 +68,9 @@ class Param:
     """Whether this parameter is deprecated."""
     allow_positional: bool = False
     """Whether an option may be given by position as well (cyclopts: `add 1` or `add --a 1`)."""
+    value_optional: bool = False
+    """Whether a click option may be given without its value (`flag_value` on an option that
+    is no flag, `prompt_required=False`). Argparse and cappa have `nargs="?"` for this."""
 
     @property
     def opt_str(self) -> str:
