@@ -31,13 +31,24 @@ def get_cmd_info(  # noqa: PLR0911
     """
     if importlib.util.find_spec("typer"):
         import typer
-        from typer import _click as typer_click  # typer >= 0.29 bundles its own click
 
-        # a Typer app, or a command built from one (`typer.main.get_command(app)`)
-        if isinstance(instance, typer.Typer | typer_click.Command):
-            from clinspector.introspect.introspect_typer import get_info as typer_info
+        try:
+            from typer import _click as typer_click  # typer >= 0.26 bundles its own click
+        except ImportError:
+            # older versions build commands of the click package
+            if isinstance(instance, typer.Typer):
+                from typer.main import get_command
 
-            return typer_info(instance, command=command)
+                from clinspector.introspect.introspect_click import get_info as click_info
+
+                click_command: Any = get_command(instance)
+                return click_info(click_command, command=command)
+        else:
+            # a Typer app, or a command built from one (`typer.main.get_command(app)`)
+            if isinstance(instance, typer.Typer | typer_click.Command):
+                from clinspector.introspect.introspect_typer import get_info as typer_info
+
+                return typer_info(instance, command=command)
 
     if importlib.util.find_spec("click"):
         import click

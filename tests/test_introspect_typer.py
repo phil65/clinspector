@@ -41,6 +41,25 @@ def test_get_single_command(app: typer.Typer) -> None:
     assert info.usage == "tool greet [OPTIONS] {name}"
 
 
+def test_typer_without_bundled_click(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Typer < 0.26 has no `_click` module and builds commands of the click package."""
+    import argparse
+    import sys
+
+    click = pytest.importorskip("click")
+    monkeypatch.setitem(sys.modules, "typer._click", None)
+    monkeypatch.delattr(typer, "_click")
+    monkeypatch.setattr(typer.main, "get_command", lambda app: click.Command(app.info.name))
+    for instance in (
+        typer.Typer(name="tool"),
+        click.Command("tool"),
+        argparse.ArgumentParser(prog="tool"),
+    ):
+        info = get_cmd_info(instance)
+        assert info
+        assert info.name == "tool"
+
+
 def test_params(app: typer.Typer) -> None:
     params = {p.name: p for p in get_info(app, command="greet").params}
     assert set(params) == {"name", "count", "loud", "mode", "help"}
