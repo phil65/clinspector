@@ -7,11 +7,11 @@ import typer
 
 from clinspector.models.commandinfo import is_positional
 from clinspector.synthesis import (
-    by_param_name,
+    identifiers,
     is_constant,
     is_help_param,
+    merge_values,
     option_decls,
-    python_name,
     stored_value,
 )
 
@@ -38,7 +38,16 @@ def _annotation(param: Param) -> Any:
     return base
 
 
-def _typer_param(param: Param) -> Any:
+def _is_switch(param: Param, shared_name: bool) -> bool:
+    """Whether the app only has to know if the flag was given (see `_create_callback`).
+
+    Typer's own flags are for bools, and for options that don't share their name.
+    """
+    is_single = param.is_flag and not param.count and not (param.opts and param.secondary_opts)
+    return is_constant(param) or (is_single and shared_name)
+
+
+def _typer_param(param: Param, is_switch: bool) -> Any:
     """Return a `typer.Option` / `typer.Argument` for the given param."""
     default = ... if param.required else param.default
     if not is_positional(param):
@@ -46,10 +55,11 @@ def _typer_param(param: Param) -> Any:
             default = 0
         if param.is_flag and not param.count and default is None:
             default = False
-        if is_constant(param) and not param.required:  # see `_create_callback`
-            default = False
         decls = option_decls(param)
-        if param.is_flag and param.opts and not param.count and stored_value(param) is False:
+        if is_switch:
+            default = ... if param.required else False
+            decls = param.opts or param.secondary_opts
+        elif param.is_flag and param.opts and not param.count and stored_value(param) is False:
             decls = [f" /{o}" for o in param.opts]  # typer's flags store `True` otherwise
         return typer.Option(
             default,
@@ -65,26 +75,30 @@ def _typer_param(param: Param) -> Any:
 
 def _create_callback(cmd_info: CommandInfo, handler: Handler | None) -> Callable[..., Any]:
     """Create a callback function with a signature matching the command's params."""
-    params = [
+    params = [p for p in cmd_info.params if not is_help_param(p)]
+    param_names = [p.name for p in params]
+    names = identifiers(param_names)
+    switches = [_is_switch(p, param_names.count(p.name) > 1) for p in params]
+    signature = [
         inspect.Parameter(
-            name=python_name(p),
+            name=name,
             kind=inspect.Parameter.KEYWORD_ONLY,
-            default=_typer_param(p),
+            default=_typer_param(p, is_switch),
             annotation=_annotation(p),
         )
-        for p in cmd_info.params
-        if not is_help_param(p)
+        for p, name, is_switch in zip(params, names, switches)
     ]
 
-    constants = [p for p in cmd_info.params if is_constant(p)]
-
     def callback(**kwargs: Any) -> Any:
-        for p in constants:  # typer only has flags for bools
-            name = python_name(p)
-            kwargs[name] = stored_value(p) if kwargs[name] else p.default
-        return handler(cmd_info, by_param_name(cmd_info, kwargs)) if handler else None
+        if not handler:
+            return None
+        values = [
+            (stored_value(p) if kwargs[name] else p.default) if is_switch else kwargs[name]
+            for p, name, is_switch in zip(params, names, switches)
+        ]
+        return handler(cmd_info, merge_values(zip(params, values)))
 
-    callback.__signature__ = inspect.Signature(params)  # ty: ignore[missing-attribute]
+    callback.__signature__ = inspect.Signature(signature)  # ty: ignore[missing-attribute]
     callback.__name__ = cmd_info.name.replace("-", "_") or "main"
     callback.__doc__ = cmd_info.description
     return callback
