@@ -7,6 +7,8 @@ from cleo.commands.command import Command
 from cleo.helpers import argument, option
 from cleo.io.inputs.argument import Argument
 
+from clinspector.synthesis import is_help_param
+
 
 if TYPE_CHECKING:
     from cleo.io.inputs.option import Option
@@ -16,14 +18,32 @@ if TYPE_CHECKING:
     from clinspector.synthesis import Handler
 
 
+# options that the cleo Application has itself
 _APP_OPTIONS = {"help", "quiet", "verbose", "version", "ansi", "no-ansi", "no-interaction"}
+_APP_SHORTCUTS = {"h", "q", "v", "vv", "vvv", "V", "n"}
+
+
+def _long_name(param: Param) -> str | None:
+    """Return the name of an option for Cleo, `None` if only the Application has it."""
+    names = [o[2:] for o in param.opts if o.startswith("--")] or [param.name]
+    return next((name for name in names if name not in _APP_OPTIONS), None)
+
+
+def _params(cmd_info: CommandInfo) -> list[Param]:
+    """Return the params without those that the cleo Application adds itself."""
+    return [
+        p
+        for p in cmd_info.params
+        if not is_help_param(p) and not (p.is_option and p.opts and _long_name(p) is None)
+    ]
 
 
 def _param_to_config(param: Param) -> tuple[Argument | Option, dict[str, str]]:
     """Convert a Param to Cleo argument/option configuration."""
     if param.is_option and param.opts:  # It's an option
-        long_name = next((o[2:] for o in param.opts if o.startswith("--")), param.name)
+        long_name = _long_name(param) or param.name
         shorts = [o[1:] for o in param.opts if o.startswith("-") and not o.startswith("--")]
+        shorts = [s for s in shorts if s not in _APP_SHORTCUTS]
         is_flag = param.is_flag or param.count
         default = None if is_flag else param.default
         if param.multiple and default is not None:
@@ -67,9 +87,7 @@ def _create_command_class(
     opts: list[Option] = []
     param_getters: dict[str, dict[str, str]] = {}
 
-    for param in cmd_info.params:
-        if param.is_option and param.opts and param.name in _APP_OPTIONS:
-            continue  # added by the cleo Application itself
+    for param in _params(cmd_info):
         config, getter = _param_to_config(param)
         param_getters[param.name] = getter
         if isinstance(config, Argument):
@@ -116,7 +134,7 @@ def create_app(cmd_info: CommandInfo, handler: Handler | None = None) -> Applica
     app = Application(name=cmd_info.name, version="1.0.0")
 
     # Create default command if main command has parameters
-    if any(p.name not in _APP_OPTIONS for p in cmd_info.params):
+    if _params(cmd_info):
         app.add(_create_command_class(cmd_info, handler=handler)())
 
     # Add all subcommands recursively
