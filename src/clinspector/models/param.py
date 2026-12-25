@@ -101,8 +101,12 @@ class Param:
 
     @property
     def opt_str(self) -> str:
-        """A formatted and sorted string containing the the options."""
-        return ", ".join(f"`{i}`" for i in reversed(self.opts))
+        """A formatted and sorted string containing the options.
+
+        These are the secondary ones for a flag that has no others (`--no-cache` without
+        `--cache`).
+        """
+        return ", ".join(f"`{i}`" for i in reversed(self.opts or self.secondary_opts))
 
     @property
     def is_option(self) -> bool:

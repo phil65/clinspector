@@ -3,7 +3,8 @@
 import re
 from typing import TYPE_CHECKING, Any
 
-from clinspector.synthesis import by_param_name, is_help_param, python_name
+from clinspector.models.commandinfo import is_positional
+from clinspector.synthesis import by_param_name, is_help_param, option_decls, python_name
 
 
 if TYPE_CHECKING:
@@ -51,10 +52,7 @@ def _create_param(param_info: Param) -> click.Parameter:
     if deprecated:
         kwargs["deprecated"] = deprecated
 
-    if param_info.is_option and param_info.opts:  # It's an option
-        decls = list(param_info.opts)
-        if param_info.is_flag and param_info.secondary_opts:  # not `--empty-tags` of cyclopts
-            decls = [f"{decls[0]}/{param_info.secondary_opts[0]}", *decls[1:]]
+    if not is_positional(param_info):  # It's an option
         kwargs.update(
             help=help_text,
             required=param_info.required,
@@ -70,7 +68,7 @@ def _create_param(param_info: Param) -> click.Parameter:
             kwargs["count"] = True
         elif param_info.is_flag and not param_info.secondary_opts:
             kwargs["is_flag"] = True
-        return click.Option([python_name(param_info), *decls], **kwargs)
+        return click.Option([python_name(param_info), *option_decls(param_info)], **kwargs)
 
     # It's an argument
     kwargs["required"] = param_info.required

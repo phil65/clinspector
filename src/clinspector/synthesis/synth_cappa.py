@@ -55,12 +55,15 @@ def _default(param: Param) -> Any:
 
 def _create_field(param: Param) -> tuple[str, Any, Any]:
     """Create a `make_dataclass` field spec for a parameter."""
-    shorts = [o for o in param.opts if o.startswith("-") and not o.startswith("--")]
-    longs = [o for o in param.opts if o.startswith("--")]
+    opts = param.opts or param.secondary_opts
+    shorts = [o for o in opts if o.startswith("-") and not o.startswith("--")]
+    longs = [o for o in opts if o.startswith("--")]
     arg_kwargs: dict[str, Any] = {"help": param.help, "hidden": param.hidden}
-    if param.opts:
+    if opts:
         arg_kwargs["short"] = shorts or False
         arg_kwargs["long"] = longs or False
+    if opts and not param.opts:  # only `--no-cache`
+        arg_kwargs["action"] = cappa.ArgAction.store_false
     if param.count:
         arg_kwargs["count"] = True
     if param.deprecated:

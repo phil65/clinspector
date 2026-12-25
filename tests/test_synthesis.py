@@ -353,3 +353,66 @@ def test_cleo_app_from_click():
     # `-v` and `-n` are Cleo's, `--verbose` as well
     values = {"name": "Al", "verbosity": False, "quiet": True, "verbose": False, "version": "1.0"}
     assert calls == [("greet", values)]
+
+
+def _run_apps(info: CommandInfo, command_line: str) -> dict[str, dict[str, Any]]:
+    """Run the command `run` of all generated apps, return its values by framework."""
+    cappa = pytest.importorskip("cappa")
+    pytest.importorskip("cleo")
+    pytest.importorskip("click")
+    pytest.importorskip("typer")
+    from cleo.testers.application_tester import ApplicationTester
+    from click.testing import CliRunner
+    import typer.testing
+
+    from clinspector.synthesis import (
+        synth_argparse,
+        synth_cappa,
+        synth_cleo,
+        synth_click,
+        synth_typer,
+    )
+
+    result: dict[str, dict[str, Any]] = {}
+
+    def handler_for(framework: str) -> Any:
+        def handler(cmd_info: CommandInfo, values: dict[str, Any]) -> None:
+            if cmd_info.name == "run":
+                result[framework] = values
+
+        return handler
+
+    argv = command_line.split()
+    namespace = synth_argparse.create_parser(info).parse_args(argv)
+    result["argparse"] = {k: v for k, v in vars(namespace).items() if k != "command"}
+    CliRunner().invoke(synth_click.create_group(info, handler_for("click")), argv)
+    app = synth_typer.create_app(info, handler_for("typer"))
+    typer.testing.CliRunner().invoke(app, argv)
+    cappa.invoke(synth_cappa.create_class(info, handler_for("cappa")), argv=argv)
+    cleo_app = synth_cleo.create_app(info, handler_for("cleo"))
+    cleo_app.auto_exits(False)
+    ApplicationTester(cleo_app).execute(command_line)
+    return result
+
+
+def _check_apps(info: CommandInfo, command_line: str, expected: dict[str, Any]) -> None:
+    frameworks = ("argparse", "click", "typer", "cappa", "cleo")
+    assert _run_apps(info, command_line) == dict.fromkeys(frameworks, expected)
+
+
+def test_flag_with_only_a_negative_name():
+    """`--no-cache` without `--cache` was a positional argument."""
+    click = pytest.importorskip("click")
+
+    @click.group()
+    def tool() -> None: ...
+
+    @tool.command()
+    @click.option("cache", " /--no-cache", default=True, help="Without the cache.")
+    def run(cache: bool) -> None: ...
+
+    info = get_cmd_info(tool)
+    assert info
+    assert info["run"].params[0].opt_str == "`--no-cache`"
+    _check_apps(info, "run", {"cache": True})
+    _check_apps(info, "run --no-cache", {"cache": False})

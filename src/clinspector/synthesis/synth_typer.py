@@ -5,7 +5,8 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import typer
 
-from clinspector.synthesis import by_param_name, is_help_param, python_name
+from clinspector.models.commandinfo import is_positional
+from clinspector.synthesis import by_param_name, is_help_param, option_decls, python_name
 
 
 if TYPE_CHECKING:
@@ -33,17 +34,14 @@ def _annotation(param: Param) -> Any:
 def _typer_param(param: Param) -> Any:
     """Return a `typer.Option` / `typer.Argument` for the given param."""
     default = ... if param.required else param.default
-    if param.is_option and param.opts:
-        decls = list(param.opts)
-        if param.is_flag and param.secondary_opts:  # not `--empty-tags` of cyclopts
-            decls = [f"{decls[0]}/{param.secondary_opts[0]}", *decls[1:]]
+    if not is_positional(param):
         if param.count and default is None:
             default = 0
         if param.is_flag and not param.count and default is None:
             default = False
         return typer.Option(
             default,
-            *decls,
+            *option_decls(param),
             help=param.help,
             hidden=param.hidden,
             envvar=param.envvar,

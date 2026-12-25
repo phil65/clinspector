@@ -28,7 +28,8 @@ def value_text(p: Param, value: Any) -> str:
     return next((text for text in texts if text in p.choices), str(value))
 
 
-def _is_positional(p: Param) -> bool:
+def is_positional(p: Param) -> bool:
+    """Whether `p` is given by position: an argument, or an option without a name."""
     return not p.is_option or not (p.opts or p.secondary_opts)
 
 
@@ -38,7 +39,7 @@ def _takes_one_value(p: Param) -> bool:
 
 def _is_open_ended(p: Param) -> bool:
     """Whether `p` is an option taking any number of values (argparse's `nargs="+"`)."""
-    return not _is_positional(p) and p.nargs in (-1, "*", "+", argparse.REMAINDER)
+    return not is_positional(p) and p.nargs in (-1, "*", "+", argparse.REMAINDER)
 
 
 def _is_flag_value(value: Any, flag_value: Any) -> bool:
@@ -274,11 +275,11 @@ class CommandInfo:
         missing: Param | None = None  # an argument without a value
         for p in self.params:
             value = args.get(p.name)
-            if value is None or (_is_positional(p) and not _as_list(value)):
-                if _is_positional(p) or p.allow_positional:
+            if value is None or (is_positional(p) and not _as_list(value)):
+                if is_positional(p) or p.allow_positional:
                     missing = p
                 continue
-            if _is_positional(p):
+            if is_positional(p):
                 # `missing` would get the value, or the first one of several (`[OUT] FILES...`)
                 several = p.nargs in (-1, "+") and len(_as_list(value)) > 1
                 if missing and (not p.required or (several and _takes_one_value(missing))):
