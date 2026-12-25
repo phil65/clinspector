@@ -320,3 +320,36 @@ def test_argparse_hidden_command():
     assert "Build it." in help_text
     assert "SUPPRESS" not in help_text
     assert "Not for users." not in help_text
+
+
+def test_cleo_app_from_click():
+    """Click's `--help`, and options that share a name with one of Cleo, made every command fail."""
+    click = pytest.importorskip("click")
+    pytest.importorskip("cleo")
+    from cleo.testers.application_tester import ApplicationTester
+
+    from clinspector.synthesis.synth_cleo import create_app
+
+    @click.group()
+    def tool() -> None: ...
+
+    @tool.command()
+    @click.option("-n", "--name")
+    @click.option("-v", "--verbosity", is_flag=True)
+    @click.option("-q", "--quiet", "--silent", is_flag=True)
+    @click.option("verbose", "--debug", is_flag=True)
+    @click.option("loud", "--verbose", is_flag=True)
+    @click.argument("version")
+    def greet(**kwargs: Any) -> None: ...
+
+    info = get_cmd_info(tool)
+    assert info
+    calls, handler = _recorder()
+    app = create_app(info, handler=handler)
+    app.auto_exits(False)
+    assert "tool" not in app.all()  # the root command has no own params
+    tester = ApplicationTester(app)
+    assert tester.execute("greet 1.0 --name Al --silent -vn") == 0, tester.io.fetch_error()
+    # `-v` and `-n` are Cleo's, `--verbose` as well
+    values = {"name": "Al", "verbosity": False, "quiet": True, "verbose": False, "version": "1.0"}
+    assert calls == [("greet", values)]
