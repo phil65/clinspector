@@ -2,6 +2,7 @@ import dataclasses
 import datetime as dt
 import decimal
 import enum
+import math
 import os
 from typing import Any, Literal
 import uuid
@@ -24,6 +25,8 @@ def _json_value(value: Any) -> Any:
         return [_json_value(v) for v in value]
     if isinstance(value, dict):
         return {str(k): _json_value(v) for k, v in value.items()}
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)  # `Infinity` and `NaN` are no JSON
     if isinstance(value, _TEXT_TYPES):
         return str(value)
     return value if isinstance(value, bool | int | float | str) else None
