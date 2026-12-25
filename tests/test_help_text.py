@@ -1,15 +1,11 @@
 """Tests for parsing raw help text."""
 
+import argparse
 import pathlib
-from typing import TYPE_CHECKING
 
 import pytest
 
 from clinspector import parse_help_text
-
-
-if TYPE_CHECKING:
-    import argparse
 
 
 RESOURCES = pathlib.Path(__file__).parent / "resources"
@@ -182,3 +178,44 @@ def test_dash_list_in_option_help_is_no_option():
     params = parse_help_text(text).params
     assert [p.name for p in params] == ["mode"]
     assert params[0].help == "Modes: - fast - slow"
+
+
+def test_options_of_argument_groups():
+    """Argparse prints a section for every group, with the title of the group."""
+    parser = argparse.ArgumentParser(prog="tool")
+    parser.add_argument("--debug", action="store_true", help="debug output")
+    network = parser.add_argument_group("network", "How to connect:\n- directly\n- via proxy")
+    network.add_argument("--proxy", help="proxy to use")
+    parser.add_argument_group("Examples of usage").add_argument("--example")
+    params = {p.name: p for p in parse_help_text(parser.format_help()).params}
+    assert set(params) == {"help", "debug", "proxy"}
+    assert params["debug"].help == "debug output"
+    assert params["proxy"].metavar == "PROXY"
+
+
+def test_wrapped_help_that_starts_with_an_option():
+    text = """\
+Usage: tool [OPTIONS]
+
+Options:
+  --find-links TEXT  Look for archives here.
+  --no-index         Ignore the package index (only look at
+                     --find-links instead).
+  --all              All of them.
+
+GNU options:
+  -a, --almost-all
+          do not list implied . and ..; not together with
+          --all or -A
+      --author   with -l, print the author
+"""
+    info = parse_help_text(text)
+    assert [p.opts for p in info.params] == [
+        ["--find-links"],
+        ["--no-index"],
+        ["--all"],
+        ["-a", "--almost-all"],
+        ["--author"],
+    ]
+    assert info.params[1].help == ("Ignore the package index (only look at --find-links instead).")
+    assert (info.params[3].help or "").endswith("not together with --all or -A")

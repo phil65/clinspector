@@ -33,6 +33,7 @@ class _Entry:
     term: str
     help: str
     indent: int
+    help_column: int | None = None
     children: list[_Entry] = dataclasses.field(default_factory=list)
 
 
@@ -44,16 +45,15 @@ def _section_kind(title: str) -> str | None:
         return "commands"
     if "positional" in title:
         return "positional"
-    if "option" in title or "argument" in title or "flag" in title:
-        return "options"
-    return None
+    return "options"  # argparse prints a section for every argument group, with any title
 
 
 def _parse_entries(lines: list[str], *, options: bool = False) -> list[_Entry]:
     """Group indented lines into term/help entries (with nested entries for argparse).
 
     In option sections every line starting with `-` is an entry (clap / GNU indent
-    options without a short flag deeper), other deeper lines continue the help text.
+    options without a short flag deeper), unless it's in the column of the help text.
+    Other deeper lines continue the help text.
     """
     entries: list[_Entry] = []
     for line in lines:
@@ -62,8 +62,13 @@ def _parse_entries(lines: list[str], *, options: bool = False) -> list[_Entry]:
         indent = len(match["indent"])
         term, help_text = match["term"], match["help"] or ""
         if options:
-            if entries and not _OPTION_RE.match(term) and indent > entries[-1].indent:
-                last = entries[-1]
+            last = entries[-1] if entries else None
+            if (
+                last
+                and indent > last.indent
+                and (not _OPTION_RE.match(term) or indent == last.help_column)
+            ):
+                last.help_column = last.help_column or indent
                 last.help = " ".join(t for t in (last.help, term, help_text) if t)
                 continue
         elif entries:
@@ -75,7 +80,8 @@ def _parse_entries(lines: list[str], *, options: bool = False) -> list[_Entry]:
             if indent > entries[-1].indent:
                 entries[-1].children.append(_Entry(term, help_text, indent))
                 continue
-        entries.append(_Entry(term, help_text, indent))
+        help_column = match.start("help") if help_text else None
+        entries.append(_Entry(term, help_text, indent, help_column))
     return entries
 
 
@@ -172,8 +178,8 @@ def _prog_name(usage: str, lines: list[str]) -> str:
 def parse_help_text(text: str) -> CommandInfo:
     """Parse the `--help` output of a CLI program into a `CommandInfo`.
 
-    Recognized sections are options (`Options:`, `optional arguments:`, ...),
-    positional arguments (argparse subcommand lists included) and commands.
+    Recognized sections are positional arguments (argparse subcommand lists included),
+    commands, and options (every other section, except for examples).
     Subcommands are returned without params (their help pages are separate).
 
     Args:
