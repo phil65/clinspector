@@ -3,6 +3,7 @@
 import argparse
 from typing import TYPE_CHECKING, Any
 
+from clinspector.models.commandinfo import is_positional
 from clinspector.synthesis import is_help_param
 
 
@@ -36,11 +37,15 @@ def _add_param(parser: argparse.ArgumentParser, param: Param) -> None:
     if param.deprecated:
         kwargs["deprecated"] = True
 
-    if param.is_option and param.opts:  # It's an optional argument
+    if not is_positional(param):  # It's an optional argument
         kwargs["dest"] = param.name
         if param.count:
             kwargs["action"] = "count"
             kwargs.pop("metavar", None)
+        elif not param.opts:  # only `--no-cache`
+            kwargs["action"] = "store_false"
+            kwargs.pop("metavar", None)
+            kwargs.pop("choices", None)
         elif param.is_flag:
             kwargs["action"] = (
                 argparse.BooleanOptionalAction if param.secondary_opts else "store_true"
@@ -56,7 +61,7 @@ def _add_param(parser: argparse.ArgumentParser, param: Param) -> None:
                 kwargs["nargs"] = param.nargs
         if param.required:
             kwargs["required"] = True
-        parser.add_argument(*param.opts, **kwargs)
+        parser.add_argument(*(param.opts or param.secondary_opts), **kwargs)
     else:  # It's a positional argument
         if param.multiple or param.nargs == -1:
             kwargs["nargs"] = "+" if param.required else "*"

@@ -24,6 +24,15 @@ def is_help_param(param: Param) -> bool:
     return param.is_help or (param.is_flag and bool(param.opts) and set(param.opts) <= _HELP_OPTS)
 
 
+def option_decls(param: Param) -> list[str]:
+    """Return the names of an option as declared in click and typer (`--x/--no-x`)."""
+    if not param.opts:
+        return [f" /{o}" for o in param.secondary_opts]
+    if param.is_flag and param.secondary_opts:  # not `--empty-tags` of cyclopts
+        return [f"{param.opts[0]}/{param.secondary_opts[0]}", *param.opts[1:]]
+    return list(param.opts)
+
+
 def python_name(param: Param) -> str:
     """The name of `param` as an identifier (cyclopts has names like `source.host`)."""
     return param.name.replace(".", "__")

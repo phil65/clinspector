@@ -83,6 +83,17 @@ def test_get_cmd_markdown_argument_heading():
     assert "### TARGET" in text
 
 
+def test_get_cmd_markdown_heading_of_negative_flag():
+    @click.command()
+    @click.option("cache", " /-n", " /--no-cache", default=True)
+    def cmd(cache: bool) -> None:
+        """Command."""
+
+    text = get_cmd_markdown(cmd)
+    assert "### `--no-cache`, `-n`" in text
+    assert "CACHE" not in text
+
+
 def test_get_cmd_markdown_required_multiple_envvar():
     @click.command()
     @click.option("--tag", multiple=True, envvar="APP_TAG", required=True, help="Tags")

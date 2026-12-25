@@ -1,12 +1,13 @@
 """Module for generating Cleo CLI implementations from CommandInfo objects."""
 
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from cleo.application import Application
 from cleo.commands.command import Command
 from cleo.helpers import argument, option
 from cleo.io.inputs.argument import Argument
 
+from clinspector.models.commandinfo import is_positional
 from clinspector.synthesis import is_help_param
 
 
@@ -25,24 +26,24 @@ _APP_SHORTCUTS = {"h", "q", "v", "vv", "vvv", "V", "n"}
 
 def _long_name(param: Param) -> str | None:
     """Return the name of an option for Cleo, `None` if only the Application has it."""
-    names = [o[2:] for o in param.opts if o.startswith("--")] or [param.name]
+    opts = param.opts or param.secondary_opts
+    names = [o[2:] for o in opts if o.startswith("--")] or [param.name]
     return next((name for name in names if name not in _APP_OPTIONS), None)
 
 
 def _params(cmd_info: CommandInfo) -> list[Param]:
     """Return the params without those that the cleo Application adds itself."""
     return [
-        p
-        for p in cmd_info.params
-        if not is_help_param(p) and not (p.is_option and p.opts and _long_name(p) is None)
+        p for p in cmd_info.params if not is_help_param(p) and (is_positional(p) or _long_name(p))
     ]
 
 
 def _param_to_config(param: Param) -> tuple[Argument | Option, dict[str, str]]:
     """Convert a Param to Cleo argument/option configuration."""
-    if param.is_option and param.opts:  # It's an option
+    if not is_positional(param):  # It's an option
         long_name = _long_name(param) or param.name
-        shorts = [o[1:] for o in param.opts if o.startswith("-") and not o.startswith("--")]
+        opts = param.opts or param.secondary_opts
+        shorts = [o[1:] for o in opts if o.startswith("-") and not o.startswith("--")]
         shorts = [s for s in shorts if s not in _APP_SHORTCUTS]
         is_flag = param.is_flag or param.count
         default = None if is_flag else param.default
@@ -77,6 +78,13 @@ def _param_to_config(param: Param) -> tuple[Argument | Option, dict[str, str]]:
     )
 
 
+def _option_value(param: Param, value: Any) -> Any:
+    """Return what the option `param` stands for, `value` is what Cleo has for it."""
+    if param.opts:
+        return value
+    return False if value else param.default  # only `--no-cache`
+
+
 def _create_command_class(
     cmd_info: CommandInfo,
     name: str | None = None,
@@ -85,11 +93,12 @@ def _create_command_class(
     """Create a Cleo Command class from a CommandInfo object."""
     args: list[Argument] = []
     opts: list[Option] = []
-    param_getters: dict[str, dict[str, str]] = {}
+    params = _params(cmd_info)
+    param_getters: list[dict[str, str]] = []
 
-    for param in _params(cmd_info):
+    for param in params:
         config, getter = _param_to_config(param)
-        param_getters[param.name] = getter
+        param_getters.append(getter)
         if isinstance(config, Argument):
             args.append(config)
         else:
@@ -103,11 +112,11 @@ def _create_command_class(
         def handle(self) -> int:
             """Execute the command."""
             values = {}
-            for param_name, getter in param_getters.items():
+            for param, getter in zip(params, param_getters):
                 if "argument" in getter:
-                    values[param_name] = self.argument(getter["argument"])
+                    values[param.name] = self.argument(getter["argument"])
                 else:
-                    values[param_name] = self.option(getter["option"])
+                    values[param.name] = _option_value(param, self.option(getter["option"]))
 
             result = handler(cmd_info, values) if handler else None
             return result if isinstance(result, int) else 0

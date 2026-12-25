@@ -68,7 +68,7 @@ def _default_text(param: Param) -> str:
 
 # Template definitions
 _PARAM_TEMPLATE = """
-{% if param.param_type_name == "argument" or not param.opts %}
+{% if param.param_type_name == "argument" or not param.opt_str %}
 ### {{ param.name | upper }}
 {% else %}
 ### {{ param.opt_str }}
