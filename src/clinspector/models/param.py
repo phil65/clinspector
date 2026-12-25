@@ -64,6 +64,8 @@ class Param:
     """Whether out-of-range values are clamped to the bounds instead of rejected."""
     deprecated: bool = False
     """Whether this parameter is deprecated."""
+    allow_positional: bool = False
+    """Whether an option may be given by position as well (cyclopts: `add 1` or `add --a 1`)."""
 
     @property
     def opt_str(self) -> str:

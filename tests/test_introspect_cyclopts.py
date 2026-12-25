@@ -1,6 +1,9 @@
 """Test file for cyclopts introspection functionality."""
 
+from typing import Annotated, Literal
+
 import pytest
+from rich.console import Console
 
 from clinspector.introspect import get_cmd_info
 from clinspector.introspect.introspect_cyclopts import get_info
@@ -156,3 +159,136 @@ def test_command_aliases_are_listed_once():
     info = get_info(app)
     assert list(info.subcommands) == ["build"]
     assert info["build"].description == "Build things."
+
+
+def test_commands_of_flattened_apps():
+    app = cyclopts.App(name="tool")
+    flat = cyclopts.App(name="flat", help_flags="--hilfe")
+
+    @app.command
+    def build(): ...
+
+    @flat.command(name=["inner", "i"])
+    def inner(target: str): ...
+
+    app.command(flat, name="*")
+    info = get_info(app)
+    assert list(info.subcommands) == ["build", "inner"]
+    assert info["inner"].full_command == "tool inner"
+
+
+def test_lazy_command_that_cannot_be_imported(caplog: pytest.LogCaptureFixture):
+    app = cyclopts.App(name="tool")
+
+    @app.command
+    def build():
+        """Build it."""
+
+    app.command("not_installed_module:fn", name=("lazy", "l"))
+    info = get_info(app)
+    assert list(info.subcommands) == ["build", "lazy"]
+    assert info["build"].description == "Build it."
+    assert info["lazy"].name == "lazy"
+    assert "Could not inspect command 'lazy'" in caplog.text
+
+
+def test_counting_flags():
+    app = cyclopts.App(name="tool")
+
+    @app.default
+    def main(
+        *,
+        verbose: Annotated[int, cyclopts.Parameter(name="-v", count=True)] = 0,
+        force: bool = False,
+    ): ...
+
+    info = get_info(app)
+    assert [p.count for p in info.params] == [True, False]
+    assert info.build_cli_command({"verbose": 3}) == ["tool", "-v", "-v", "-v"]
+
+
+def test_parameters_given_by_position_or_name():
+    from clinspector.synthesis.synth_clap import export_manifest
+
+    app = cyclopts.App(name="tool")
+
+    @app.default
+    def main(first: int, /, second: int = 0, *rest: int, name: str = ""): ...
+
+    info = get_info(app)
+    assert {p.name: p.allow_positional for p in info.params} == {
+        "first": False,  # no option at all
+        "second": True,
+        "rest": False,
+        "name": False,
+    }
+    params = export_manifest(app)["command"]["params"]
+    assert [p["allow_positional"] for p in params] == [False, True, False, False]
+
+
+def test_usage_matches_help(capsys: pytest.CaptureFixture[str]):
+    app = cyclopts.App(name="tool")
+    group = cyclopts.App(name="group")
+    app.command(group)
+
+    @group.command
+    def build(target_dir: int, *, release: bool = False): ...
+
+    @group.command
+    def deploy(
+        target: str,
+        /,
+        stage: Literal["a", "b"] = "a",
+        *files: str,
+        user: str,
+        region: Literal["x", "y"],
+    ): ...
+
+    @group.command
+    def copy(src: list[str], dst: str = ""): ...
+
+    @group.command(usage="custom usage")
+    def custom(): ...
+
+    @app.command
+    def plain(): ...
+
+    console = Console(color_system=None)  # also with FORCE_COLOR, like in CI
+    for info in get_info(app).walk():
+        app.help_print(info.full_path[1:], console=console)
+        help_text = " ".join(capsys.readouterr().out.split("\n\n")[0].split())
+        assert help_text.removeprefix("Usage: ") == info.usage
+
+
+def test_description_without_the_parameter_section():
+    app = cyclopts.App(name="tool", help="A tool.\n\nWith a long\ntext.")
+
+    @app.command
+    def build(target: str):
+        """Build it.
+
+        Slowly.
+
+        Parameters
+        ----------
+        target: str
+            What to build.
+        """
+
+    @app.command
+    def clean(target: str):
+        """Clean it.
+
+        Args:
+            target: What to clean.
+        """
+
+    @app.command
+    def undocumented(): ...
+
+    info = get_info(app)
+    assert info.description == "A tool.\n\nWith a long\ntext."
+    assert info["build"].description == "Build it.\n\nSlowly."
+    assert info["build"].params[0].help == "What to build."
+    assert info["clean"].description == "Clean it."
+    assert info["undocumented"].description == ""

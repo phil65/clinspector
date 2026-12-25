@@ -6,15 +6,19 @@ import types
 import typing
 from typing import TYPE_CHECKING, Any
 
-from cyclopts.command_spec import CommandSpec
+from cyclopts.help import InlineText, format_doc
 
 from clinspector.introspect._utils import annotation_type_name, first_envvar, resolve_command
+from clinspector.log import get_logger
 from clinspector.models import commandinfo, param
 
 
 if TYPE_CHECKING:
     from cyclopts import App
     from cyclopts.argument import Argument
+
+
+logger = get_logger(__name__)
 
 
 def _parse_argument(argument: Argument) -> param.Param:
@@ -43,6 +47,8 @@ def _parse_argument(argument: Argument) -> param.Param:
         is_flag=argument.is_flag(),
         param_type_name="argument" if positional else "option",
         multiple=multiple,
+        count=bool(argument.parameter.count),
+        allow_positional=not positional and argument.index is not None,
         nargs=-1 if multiple and positional else 1,
         hidden=not argument.show,
         metavar=names[0] if positional and names else None,
@@ -107,6 +113,34 @@ def _extract_params_from_app(app: App) -> list[param.Param]:
     return [_parse_argument(argument) for argument in collection if not argument.children]
 
 
+def _usage(name: str, params: list[param.Param], has_subcommands: bool) -> str:
+    """Return a usage line like cyclopts builds it for `--help`."""
+    shown = [p for p in params if not p.hidden]
+    options = [p for p in shown if p.is_option and not p.allow_positional]
+    arguments = [p for p in shown if not p.is_option or p.allow_positional]
+    parts = [name]
+    if has_subcommands:
+        parts.append("COMMAND")
+    for p in options:
+        if p.required:
+            parts += [p.opts[0], "CHOICE" if p.choices else (p.type or "").upper()]
+    if any(not p.required for p in options):
+        parts.append("[OPTIONS]")
+    for p in arguments:
+        if p.required:
+            label = p.metavar or p.opts[0].lstrip("-").upper()
+            parts.append(f"{label}..." if p.nargs == -1 else label)
+    if optional := [p for p in arguments if not p.required]:
+        parts.append("[ARGS...]" if any(p.nargs == -1 for p in optional) else "[ARGS]")
+    return " ".join(p for p in parts if p)
+
+
+def _description(app: App) -> str:
+    """Return the description `--help` shows: the docstring without its parameter section."""
+    doc = format_doc(app, "plaintext")
+    return str(doc.primary_renderable) if isinstance(doc, InlineText) else ""
+
+
 def _parse_app(app: App, parent_name: str = "") -> commandinfo.CommandInfo:
     """Parse a cyclopts App into a CommandInfo object.
 
@@ -121,7 +155,6 @@ def _parse_app(app: App, parent_name: str = "") -> commandinfo.CommandInfo:
     name = app.name[0] if app.name else ""
     # Build full name including parent
     full_name = f"{parent_name} {name}".strip() if parent_name else name
-    usage = app.usage if app.usage else full_name  # Get usage string
 
     # Extract parameters from default command
     params = _extract_params_from_app(app)
@@ -129,28 +162,30 @@ def _parse_app(app: App, parent_name: str = "") -> commandinfo.CommandInfo:
     # Parse subcommands
     subcommands = {}
     seen: set[int] = set()
-    for cmd_name, sub_app in app._commands.items():
+    # Commands of apps registered with `name="*"` belong to the app itself
+    apps = (app, *app._flattened_subapps)
+    flags = {flag for a in apps for flag in (*a.help_flags, *a.version_flags)}
+    for cmd_name in app:
         # Skip help and version commands
-        if (cmd_name in app.help_flags) or (cmd_name in app.version_flags):
+        if cmd_name in flags:
             continue
-        if id(sub_app) in seen:  # aliases (`name=["build", "b"]`) share one App
+        # aliases (`name=["build", "b"]`) share one App (or CommandSpec, if loaded lazily)
+        registered = app._get_item(cmd_name)
+        if id(registered) in seen:
             continue
-        seen.add(id(sub_app))
+        seen.add(id(registered))
         try:
-            if isinstance(sub_app, CommandSpec):
-                resolved = sub_app.resolve(app)
-                sub_info = _parse_app(resolved, full_name)
-            else:
-                sub_info = _parse_app(sub_app, full_name)
-            subcommands[cmd_name] = sub_info
-        except AttributeError, TypeError, ValueError:
+            subcommands[cmd_name] = _parse_app(app[cmd_name], full_name)
+        except Exception:
             # Create minimal command info for problematic subcommands
+            logger.warning("Could not inspect command %r", cmd_name, exc_info=True)
             subcommands[cmd_name] = commandinfo.CommandInfo(name=cmd_name)
 
     return commandinfo.CommandInfo(
         name=name,
-        description=app.help,
-        usage=usage,
+        description=_description(app),
+        usage=app.usage
+        or _usage(full_name, params, any(not c.hidden for c in subcommands.values())),
         params=params,
         subcommands=subcommands,
         hidden=not app.show,
