@@ -21,8 +21,8 @@ if TYPE_CHECKING:
 logger = get_logger(__name__)
 
 
-def _parse_argument(argument: Argument) -> param.Param:
-    """Convert a cyclopts `Argument` into a `Param`."""
+def _parse_argument(argument: Argument, name: str) -> param.Param:
+    """Convert a cyclopts `Argument` into a `Param` called `name`."""
     field_info = argument.field_info
     positional = argument.is_positional_only() or argument.is_var_positional()
     names = list(argument.names)
@@ -31,14 +31,11 @@ def _parse_argument(argument: Argument) -> param.Param:
     default = field_info.default
     choices = argument.get_choices()
     hint = argument.hint
-    multiple = argument.is_var_positional() or typing.get_origin(_strip_optional(hint)) in (
-        list,
-        set,
-        tuple,
-        frozenset,
-    )
+    # the number of words for one value, and whether there can be several values
+    words, multiple = argument.token_count()
+    open_ended = positional or bool(argument.parameter.consume_multiple)  # `--tags a b c`
     return param.Param(
-        name=field_info.name,
+        name=name,
         help=argument.parameter.help or None,
         default=None if default is inspect.Parameter.empty else default,
         required=bool(argument.required),
@@ -50,7 +47,7 @@ def _parse_argument(argument: Argument) -> param.Param:
         multiple=multiple,
         count=bool(argument.parameter.count),
         allow_positional=not positional and argument.index is not None,
-        nargs=-1 if multiple and positional else 1,
+        nargs=-1 if multiple and open_ended else max(words, 1),
         hidden=not argument.show,
         metavar=names[0] if positional and names else None,
         envvar=first_envvar(argument.parameter.env_var),
@@ -111,7 +108,14 @@ def _extract_params_from_app(app: App) -> list[param.Param]:
     if not app.default_command:
         return []
     collection = app.assemble_argument_collection(parse_docstring=True)
-    return [_parse_argument(argument) for argument in collection if not argument.children]
+    params = []
+    parameter = ""  # of the function, followed by the fields of its dataclass or model
+    for argument in collection:
+        if not argument.keys:
+            parameter = argument.field_info.name
+        if not argument.children:
+            params.append(_parse_argument(argument, ".".join((parameter, *argument.keys))))
+    return params
 
 
 def _usage(name: str, params: list[param.Param], has_subcommands: bool) -> str:
@@ -142,18 +146,21 @@ def _description(app: App) -> str:
     return str(doc.primary_renderable) if isinstance(doc, InlineText) else ""
 
 
-def _parse_app(app: App, parent_name: str = "") -> commandinfo.CommandInfo:
+def _parse_app(
+    app: App, parent_name: str = "", registered_name: str | None = None
+) -> commandinfo.CommandInfo:
     """Parse a cyclopts App into a CommandInfo object.
 
     Args:
         app: Cyclopts App instance
         parent_name: Name of parent command for building full paths
+        registered_name: Name the command is registered with (the app can have another one)
 
     Returns:
         CommandInfo object
     """
     # Get app name - cyclopts apps can have multiple names via tuples
-    name = app.name[0] if app.name else ""
+    name = registered_name or (app.name[0] if app.name else "")
     # Build full name including parent
     full_name = f"{parent_name} {name}".strip() if parent_name else name
 
@@ -176,7 +183,7 @@ def _parse_app(app: App, parent_name: str = "") -> commandinfo.CommandInfo:
             continue
         seen.add(id(registered))
         try:
-            subcommands[cmd_name] = _parse_app(app[cmd_name], full_name)
+            subcommands[cmd_name] = _parse_app(app[cmd_name], full_name, cmd_name)
         except Exception:
             # Create minimal command info for problematic subcommands
             logger.warning("Could not inspect command %r", cmd_name, exc_info=True)

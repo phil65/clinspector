@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 import cappa
 
-from clinspector.synthesis import is_help_param
+from clinspector.synthesis import by_param_name, is_help_param, python_name
 
 
 if TYPE_CHECKING:
@@ -27,7 +27,11 @@ def _annotation(param: Param) -> Any:
     if param.is_flag:
         return bool
     base: Any = Literal[tuple(param.choices)] if param.choices else str  # ty: ignore[invalid-type-form]
-    return list[base] if param.multiple or param.nargs == -1 else base
+    if param.multiple or param.nargs == -1:
+        return list[base]
+    if isinstance(param.nargs, int) and param.nargs > 1:
+        return tuple[(base,) * param.nargs]  # ty: ignore[invalid-type-form]
+    return base
 
 
 def _default(param: Param) -> Any:
@@ -69,8 +73,8 @@ def _create_field(param: Param) -> tuple[str, Any, Any]:
         annotation |= None
     hint = Annotated[annotation, cappa.Arg(**arg_kwargs)]
     if isinstance(default, dataclasses.Field):
-        return param.name, hint, default
-    return param.name, hint, dataclasses.field(default=default)
+        return python_name(param), hint, default
+    return python_name(param), hint, dataclasses.field(default=default)
 
 
 def _has_default(field: dataclasses.Field[Any]) -> bool:
@@ -112,7 +116,7 @@ def create_class(cmd_info: CommandInfo, handler: Handler | None = None) -> type[
                 for f in dataclasses.fields(command)
                 if f.name != "subcommand"
             }
-            return handler(cmd_info, values)
+            return handler(cmd_info, by_param_name(cmd_info, values))
 
         invoke.__annotations__ = {"command": cls}  # cappa injects the parsed instance
     return cappa.command(  # ty: ignore[not-callable]
