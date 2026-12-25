@@ -1,11 +1,13 @@
+import argparse
+import dataclasses
+import enum
 import os
-from typing import TYPE_CHECKING
+import pathlib
+from typing import Annotated
 
-from clinspector import CommandInfo, Param
+import pytest
 
-
-if TYPE_CHECKING:
-    import pytest
+from clinspector import CommandInfo, Param, get_cmd_info
 
 
 def _info() -> CommandInfo:
@@ -84,8 +86,6 @@ def test_param_from_dict_ignores_unknown_keys():
 
 
 def test_execute_callback():
-    import pytest
-
     info = CommandInfo(name="tool", callback=lambda x: x * 2)
     assert info.execute_callback(x=2) == 4  # noqa: PLR2004
     with pytest.raises(ValueError, match="has no callback"):
@@ -110,3 +110,164 @@ def test_execute_cli_env_extends_environment(monkeypatch: pytest.MonkeyPatch):
     result = info.execute_cli({"code": code}, capture_output=True, env={"CLINSPECTOR_SET": "new"})
     assert result.stdout.split() == ["kept", "new"]
     assert "CLINSPECTOR_SET" not in os.environ
+
+
+def test_command_line_of_click_and_typer_arguments():
+    click = pytest.importorskip("click")
+    typer = pytest.importorskip("typer")
+
+    @click.group()
+    def tool() -> None: ...
+
+    @tool.command()
+    @click.argument("src")
+    @click.argument("rest", nargs=-1)
+    def rm(src: str, rest: tuple[str, ...]) -> tuple[str, tuple[str, ...]]:
+        return src, rest
+
+    app = typer.Typer(name="tool")
+    app.command()(lambda: None)
+
+    @app.command("rm")
+    def typer_rm(src: str) -> str:
+        return src
+
+    info = get_cmd_info(tool, "rm")
+    assert info
+    command = info.build_cli_command({"src": "a.txt", "rest": ["b", "c"]})
+    assert command == ["tool", "rm", "a.txt", "b", "c"]
+    assert tool(command[1:], standalone_mode=False) == ("a.txt", ("b", "c"))
+    info = get_cmd_info(app, "rm")
+    assert info
+    assert info.build_cli_command({"src": "a.txt"}) == ["tool", "rm", "a.txt"]
+
+
+def test_click_options_with_several_values():
+    click = pytest.importorskip("click")
+
+    @click.command("tool")
+    @click.argument("rest", nargs=-1)
+    @click.option("--pair", nargs=2)
+    @click.option("--point", nargs=2, type=int, multiple=True)
+    @click.option("--tag", multiple=True)
+    def cli(**kwargs: object) -> dict[str, object]:
+        return kwargs
+
+    info = get_cmd_info(cli)
+    assert info
+    args = {
+        "rest": ("a", "b"),
+        "pair": ("x", "y"),
+        "point": ((1, 2), (3, 4)),
+        "tag": ("s", "t"),
+    }
+    command = info.build_cli_command(args)
+    assert command[:6] == ["tool", "a", "b", "--pair", "x", "y"]
+    assert cli(command[1:], standalone_mode=False) == args
+
+
+def test_argparse_options_with_several_values():
+    parser = argparse.ArgumentParser(prog="tool")
+    parser.add_argument("target")
+    parser.add_argument("--files", nargs="+")
+    parser.add_argument("--pair", nargs=2)
+    parser.add_argument("--more", nargs="*", action="append")
+    parser.add_argument("--mode", nargs="?")
+    info = get_cmd_info(parser)
+    assert info
+    args = {
+        "target": "x",
+        "files": ["a", "b"],
+        "pair": ["c", "d"],
+        "more": [["e", "f"], ["g"]],
+        "mode": "fast",
+    }
+    command = info.build_cli_command(args)
+    # `--files` would take the argument too, if it followed without the `--`
+    assert command[-2:] == ["--", "x"]
+    assert vars(parser.parse_args(command[1:])) == args
+    # nothing to separate: the order of the params is kept
+    assert info.build_cli_command({"target": "x", "mode": "a"}) == ["tool", "x", "--mode", "a"]
+    assert info.build_cli_command({"files": ["a"]}) == ["tool", "--files", "a"]
+    assert info.build_cli_command({"files": []}) == ["tool"]
+
+
+def test_cappa_options_with_several_values():
+    cappa = pytest.importorskip("cappa")
+
+    @dataclasses.dataclass
+    class Tool:
+        target: str
+        files: Annotated[list[str], cappa.Arg(long=True, num_args=-1)]
+        pair: Annotated[tuple[str, str], cappa.Arg(long=True)]
+
+    info = get_cmd_info(cappa.command(Tool))
+    assert info
+    command = info.build_cli_command({"target": "x", "files": ["a", "b"], "pair": ("c", "d")})
+    assert cappa.parse(Tool, argv=command[1:]) == Tool("x", ["a", "b"], ("c", "d"))
+
+
+def test_flags_are_given_for_the_value_they_store():
+    parser = argparse.ArgumentParser(prog="tool")
+    parser.add_argument("--no-cache", dest="cache", action="store_false")
+    parser.add_argument("--fast", dest="level", action="store_const", const=3)
+    parser.add_argument("--on", dest="mode", action="store_true")
+    parser.add_argument("--off", dest="mode", action="store_false")
+    parser.add_argument("--a", dest="letters", action="append_const", const="a")
+    parser.add_argument("--b", dest="letters", action="append_const", const="b")
+    info = get_cmd_info(parser)
+    assert info
+    assert info.build_cli_command({"cache": False}) == ["tool", "--no-cache"]
+    assert info.build_cli_command({"cache": True}) == ["tool"]
+    assert info.build_cli_command({"level": 3}) == ["tool", "--fast"]
+    assert info.build_cli_command({"level": True}) == ["tool", "--fast"]
+    assert info.build_cli_command({"level": 1}) == ["tool"]
+    assert info.build_cli_command({"mode": True}) == ["tool", "--on"]
+    assert info.build_cli_command({"mode": False}) == ["tool", "--off"]
+    assert info.build_cli_command({"letters": ["b"]}) == ["tool", "--b"]
+
+
+def test_click_feature_switches():
+    click = pytest.importorskip("click")
+
+    @click.command("tool")
+    @click.option("--upper", "case", flag_value="upper")
+    @click.option("--lower", "case", flag_value="lower")
+    def cli(case: str) -> None: ...
+
+    info = get_cmd_info(cli)
+    assert info
+    assert info.build_cli_command({"case": "upper"}) == ["tool", "--upper"]
+    assert info.build_cli_command({"case": "lower"}) == ["tool", "--lower"]
+
+
+class Color(enum.Enum):
+    RED = "red"
+    BLUE = "blue"
+
+
+def test_click_flags_with_a_converted_value():
+    """The callback gets `8`, not the `"8"` of `flag_value`."""
+    click = pytest.importorskip("click")
+
+    @click.command("tool")
+    @click.option("--max", "jobs", flag_value="8", type=int)
+    @click.option("--here", "folder", flag_value=".", type=click.Path(path_type=pathlib.Path))
+    @click.option("--red", "color", flag_value="RED", type=click.Choice(Color))
+    @click.option("--blue", "color", flag_value="blue", type=Color)
+    def cli(jobs: int, folder: pathlib.Path, color: Color) -> None: ...
+
+    info = get_cmd_info(cli)
+    assert info
+    assert info.build_cli_command({"jobs": 8}) == ["tool", "--max"]
+    assert info.build_cli_command({"jobs": 4}) == ["tool"]
+    assert info.build_cli_command({"folder": pathlib.Path()}) == ["tool", "--here"]
+    assert info.build_cli_command({"color": Color.RED}) == ["tool", "--red"]
+    assert info.build_cli_command({"color": Color.BLUE}) == ["tool", "--blue"]
+
+
+def test_flag_with_a_negative_form_only():
+    param = Param(name="cache", secondary_opts=["--no-cache"], is_flag=True, flag_value=True)
+    info = CommandInfo(name="tool", params=[param])
+    assert info.build_cli_command({"cache": False}) == ["tool", "--no-cache"]
+    assert info.build_cli_command({"cache": True}) == ["tool"]

@@ -1,8 +1,9 @@
 """Numeric ranges, case-insensitive choices and flag values across the frameworks."""
 
 import argparse
+import dataclasses
 import enum
-from typing import Annotated, Literal
+from typing import Annotated, ClassVar, Literal
 
 import pytest
 
@@ -139,3 +140,58 @@ def test_param_dict_round_trip_keeps_new_fields():
     param.case_sensitive = False
     param.flag_value = "upper"
     assert Param.from_dict(param.to_dict()) == param
+
+
+def test_flag_value_of_cappa_cleo_and_cyclopts_flags():
+    cappa = pytest.importorskip("cappa")
+    pytest.importorskip("cleo")
+    cyclopts = pytest.importorskip("cyclopts")
+    from cleo.application import Application
+    from cleo.commands.command import Command
+    from cleo.helpers import option
+
+    @cappa.command
+    @dataclasses.dataclass
+    class CappaTool:
+        dry: Annotated[bool, cappa.Arg(long=True)] = False
+        color: Annotated[bool, cappa.Arg(long="--color/--no-color")] = False
+        verbose: Annotated[int, cappa.Arg(short=True, count=True)] = 0
+        name: Annotated[str, cappa.Arg(long=True)] = ""
+
+    class Run(Command):
+        name = "run"
+        options: ClassVar[list] = [option("dry", flag=True), option("name", flag=False)]
+
+    cleo_app = Application()
+    cleo_app.add(Run())
+    cyclopts_app = cyclopts.App(name="tool")
+
+    @cyclopts_app.command
+    def run(
+        *,
+        dry: bool = False,
+        verbose: Annotated[int, cyclopts.Parameter(name="-v", count=True)] = 0,
+        name: str = "",
+    ) -> None: ...
+
+    info = get_cmd_info(CappaTool)
+    assert info
+    flag_values = [(p.opts, p.flag_value) for p in info.params]
+    assert flag_values == [
+        (["--dry"], True),
+        (["--color"], True),
+        (["--no-color"], False),
+        (["-v"], False),
+        (["--name"], False),
+    ]
+    assert info.build_cli_command({"color": True})[1:] == ["--color"]
+    assert info.build_cli_command({"color": False})[1:] == ["--no-color"]
+    assert {n: p.flag_value for n, p in _params(cleo_app, "run").items()} == {
+        "dry": True,
+        "name": False,
+    }
+    assert {n: p.flag_value for n, p in _params(cyclopts_app, "run").items()} == {
+        "dry": True,
+        "verbose": False,
+        "name": False,
+    }

@@ -21,7 +21,7 @@ _APP_OPTIONS = {"help", "quiet", "verbose", "version", "ansi", "no-ansi", "no-in
 
 def _param_to_config(param: Param) -> tuple[Argument | Option, dict[str, str]]:
     """Convert a Param to Cleo argument/option configuration."""
-    if param.opts:  # It's an option
+    if param.is_option and param.opts:  # It's an option
         long_name = next((o[2:] for o in param.opts if o.startswith("--")), param.name)
         shorts = [o[1:] for o in param.opts if o.startswith("-") and not o.startswith("--")]
         is_flag = param.is_flag or param.count
@@ -68,7 +68,7 @@ def _create_command_class(
     param_getters: dict[str, dict[str, str]] = {}
 
     for param in cmd_info.params:
-        if param.opts and param.name in _APP_OPTIONS:
+        if param.is_option and param.opts and param.name in _APP_OPTIONS:
             continue  # added by the cleo Application itself
         config, getter = _param_to_config(param)
         param_getters[param.name] = getter

@@ -29,7 +29,7 @@ def _annotation(param: Param) -> Any:
 def _typer_param(param: Param) -> Any:
     """Return a `typer.Option` / `typer.Argument` for the given param."""
     default = ... if param.required else param.default
-    if param.opts:
+    if param.is_option and param.opts:
         decls = list(param.opts)
         if param.secondary_opts:
             decls = [f"{decls[0]}/{param.secondary_opts[0]}", *decls[1:]]

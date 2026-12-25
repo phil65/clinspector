@@ -45,6 +45,7 @@ def _parse_argument(argument: Argument) -> param.Param:
         opts=opts,
         secondary_opts=negatives if not positional else [],
         is_flag=argument.is_flag(),
+        flag_value=argument.is_flag() and not argument.parameter.count,
         param_type_name="argument" if positional else "option",
         multiple=multiple,
         count=bool(argument.parameter.count),

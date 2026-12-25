@@ -1,4 +1,6 @@
+import argparse
 import dataclasses
+import enum
 import os
 import subprocess
 from typing import TYPE_CHECKING, Any
@@ -8,6 +10,58 @@ from clinspector.models.param import Param
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
+
+
+def _as_list(value: Any) -> list[Any]:
+    return list(value) if isinstance(value, list | tuple) else [value]
+
+
+def _is_positional(p: Param) -> bool:
+    return not p.is_option or not (p.opts or p.secondary_opts)
+
+
+def _takes_one_value(p: Param) -> bool:
+    return p.nargs in (1, "?", None)
+
+
+def _is_open_ended(p: Param) -> bool:
+    """Whether `p` is an option taking any number of values (argparse's `nargs="+"`)."""
+    return not _is_positional(p) and p.nargs in (-1, "*", "+", argparse.REMAINDER)
+
+
+def _is_flag_value(value: Any, flag_value: Any) -> bool:
+    """Whether `value` is `flag_value`, also if converted (`type=int`, a path, an enum)."""
+    if isinstance(value, enum.Enum) and flag_value in (value.name, value.value):
+        return True
+    return bool(value == flag_value) or str(value) == str(flag_value)
+
+
+def _stores_value(p: Param, value: Any, shared_name: bool) -> bool:
+    """Whether giving the flag `p` sets its parameter to `value`."""
+    if shared_name:  # feature switches (`--upper` / `--lower`) and `--x` / `--no-x` pairs
+        return _is_flag_value(value, p.flag_value)
+    if p.flag_value is False and p.default is True:  # inverted flag (`--no-cache`)
+        return not value
+    if isinstance(p.flag_value, bool):  # also False if unknown (e.g. a parsed help text)
+        return bool(value)
+    return value is True or _is_flag_value(value, p.flag_value)
+
+
+def _option_parts(p: Param, value: Any, shared_name: bool) -> list[str]:
+    """Return the command line parts that set the option `p` to `value`."""
+    values = _as_list(value)
+    if p.count:
+        return p.opts[:1] * int(value)
+    if p.is_flag and p.secondary_opts:
+        return p.opts[:1] if value else p.secondary_opts[:1]
+    if p.is_flag:
+        return p.opts[:1] * sum(_stores_value(p, v, shared_name) for v in values)
+    if _takes_one_value(p):
+        return [part for v in values for part in (p.opts[0], str(v))]
+    # all values follow the option; a list of lists gives the option several times
+    nested = p.multiple and all(isinstance(v, list | tuple) for v in values)
+    occurrences = values if nested else [values]
+    return [part for vs in occurrences if vs for part in (p.opts[0], *map(str, vs))]
 
 
 @dataclasses.dataclass
@@ -124,9 +178,11 @@ class CommandInfo:
     def build_cli_command(self, args: dict[str, Any] | None = None) -> list[str]:
         """Build the command line parts for execution.
 
-        List / tuple values are repeated for options (`--opt a --opt b`) and
-        expanded for arguments. Integer values for counting flags repeat the flag,
-        False for flags with secondary options (`--x/--no-x`) emits the secondary one.
+        List / tuple values are repeated for options (`--opt a --opt b`), unless the option
+        takes several values at once (`--opt a b`), and expanded for arguments. Integer
+        values for counting flags repeat the flag, False for flags with secondary options
+        (`--x/--no-x`) emits the secondary one. Other flags are emitted if they store the
+        given value (`Param.flag_value`).
 
         Args:
             args: Dictionary of parameter name to value mappings
@@ -135,26 +191,27 @@ class CommandInfo:
             List of command parts ready for subprocess execution
         """
         args = args or {}
-        cmd_parts = self.full_path.copy()
+        names = [p.name for p in self.params]
+        parts: list[str] = []  # in the order of the params
+        options: list[str] = []
+        arguments: list[str] = []
+        separate = False
         for p in self.params:
             value = args.get(p.name)
             if value is None:
                 continue
-            values = list(value) if isinstance(value, list | tuple) else [value]
-            if not p.opts:
-                cmd_parts.extend(str(v) for v in values)
-            elif p.count and not isinstance(value, bool):
-                cmd_parts.extend([p.opts[0]] * int(value))
-            elif p.is_flag:
-                if value:
-                    cmd_parts.append(p.opts[0])
-                elif p.secondary_opts:
-                    cmd_parts.append(p.secondary_opts[0])
+            if _is_positional(p):
+                new = [str(v) for v in _as_list(value)]
+                arguments += new
             else:
-                for v in values:
-                    cmd_parts.extend([p.opts[0], str(v)])
-
-        return cmd_parts
+                new = _option_parts(p, value, shared_name=names.count(p.name) > 1)
+                options += new
+                # the option would take the arguments following it as well
+                separate |= _is_open_ended(p)
+            parts += new
+        if separate and arguments:
+            return [*self.full_path, *options, "--", *arguments]
+        return [*self.full_path, *parts]
 
     def execute_cli(
         self,
