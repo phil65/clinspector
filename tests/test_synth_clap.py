@@ -734,3 +734,28 @@ def test_entrypoint_with_own_code_passes_through(
         assert dispatch["mode"] == "direct"
     else:
         assert dispatch == {"mode": "passthrough", "reason": "entry point runs its own code"}
+
+
+@pytest.mark.parametrize("mode", ["rich", None])
+def test_typer_markup_is_removed_from_help_texts(mode: typing.Literal["rich"] | None):
+    """The shim prints the texts as they are, Typer renders them."""
+    typer = pytest.importorskip("typer")
+    pytest.importorskip("rich")
+    app = typer.Typer(rich_markup_mode=mode, add_completion=False)
+    texts = {
+        "Create an [bold]item[/bold] :rocket:": "Create an item 🚀",
+        "See [link=https://example.org]the docs[/link]": "See the docs",
+        "Its [green]kind[/green]": "Its kind",
+        "Its name [1] and [/broken]": "Its name [1] and [/broken]",
+    }
+    description, epilog, kind_help, name_help = texts
+
+    @app.command(help=description, epilog=epilog)
+    def create(
+        kind: str = typer.Option("x", help=kind_help),
+        name: str = typer.Option("x", help=name_help),
+    ) -> None: ...
+
+    command = export_manifest(app, name="tool")["command"]
+    exported = [command["description"], command["epilog"], *(p["help"] for p in command["params"])]
+    assert exported == list(texts.values() if mode else texts)
