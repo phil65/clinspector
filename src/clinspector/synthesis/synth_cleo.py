@@ -8,7 +8,7 @@ from cleo.helpers import argument, option
 from cleo.io.inputs.argument import Argument
 
 from clinspector.models.commandinfo import is_positional
-from clinspector.synthesis import is_help_param, stored_value
+from clinspector.synthesis import is_help_param, merge_values, stored_value
 
 
 if TYPE_CHECKING:
@@ -82,10 +82,7 @@ def _option_value(param: Param, value: Any) -> Any:
     """Return what the option `param` stands for, `value` is what Cleo has for it."""
     if not param.is_flag or param.count or (param.opts and param.secondary_opts):
         return value
-    stored = stored_value(param)
-    if value:
-        return stored
-    return False if stored is True and param.default is None else param.default
+    return stored_value(param) if value else param.default
 
 
 def _create_command_class(
@@ -114,14 +111,13 @@ def _create_command_class(
 
         def handle(self) -> int:
             """Execute the command."""
-            values = {}
-            for param, getter in zip(params, param_getters):
-                if "argument" in getter:
-                    values[param.name] = self.argument(getter["argument"])
-                else:
-                    values[param.name] = _option_value(param, self.option(getter["option"]))
-
-            result = handler(cmd_info, values) if handler else None
+            values = [
+                self.argument(getter["argument"])
+                if "argument" in getter
+                else _option_value(param, self.option(getter["option"]))
+                for param, getter in zip(params, param_getters)
+            ]
+            result = handler(cmd_info, merge_values(zip(params, values))) if handler else None
             return result if isinstance(result, int) else 0
 
     DynamicCommand.name = name or cmd_info.name

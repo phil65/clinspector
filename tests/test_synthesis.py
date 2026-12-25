@@ -501,3 +501,87 @@ def test_repeated_flag_value(default: tuple[str, ...] | None):
     result = CliRunner().invoke(group, ["--add", "--add", "run"])
     assert result.exit_code == 0, result.output
     assert calls[0] == ("tool", {"x": ("a", "a")})
+
+
+def test_param_names_that_are_no_identifiers():
+    """Cleo has names like `dry-run`, argparse such as `from`."""
+    parser, run = _argparse_run_command()
+    run.add_argument("--dry-run", dest="dry-run", action="store_true")
+    for name in ("from", "class", "2fa", "subcommand"):
+        run.add_argument(f"--{name}")
+    info = get_cmd_info(parser)
+    assert info
+    expected = {"dry-run": True, "from": "a", "class": "b", "2fa": "c", "subcommand": None}
+    _check_apps(info, "run --dry-run --from a --class b --2fa c", expected)
+
+
+def test_identifiers_of_param_names():
+    from clinspector.synthesis import identifiers
+
+    names = ["dry-run", "dry_run", "x", "x", "a.b", "from", "2fa", "", "größe", "subcommand"]
+    assert identifiers(names, reserved=["subcommand"]) == [
+        "dry_run",
+        "dry_run_2",
+        "x",
+        "x_2",
+        "a__b",
+        "from_",
+        "_2fa",
+        "_",
+        "größe",
+        "subcommand_2",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("command_line", "transform", "color"),
+    [
+        ("run", "upper", "auto"),
+        ("run --lower", "lower", "auto"),
+        ("run --upper --no-color", "upper", "never"),
+        ("run --lower --color always", "lower", "always"),
+    ],
+)
+def test_options_that_share_a_name(command_line: str, transform: str, color: str):
+    parser, run = _argparse_run_command()
+    const: dict[str, Any] = {"dest": "transform", "action": "store_const"}
+    run.add_argument("--upper", **const, const="upper", default="upper")
+    run.add_argument("--lower", **const, const="lower")
+    run.add_argument("--color", choices=["auto", "always", "never"], default="auto")
+    run.add_argument("--no-color", dest="color", action="store_const", const="never")
+    info = get_cmd_info(parser)
+    assert info
+    _check_apps(info, command_line, {"transform": transform, "color": color})
+
+
+def test_cappa_options_that_share_a_name_have_one_field():
+    cappa = pytest.importorskip("cappa")
+    from clinspector.synthesis.synth_cappa import create_class
+
+    params = [
+        Param(name="color", opts=["--color"], is_flag=True, flag_value=True, default=True),
+        Param(name="color", opts=["--no-color"], is_flag=True, flag_value=False, default=True),
+    ]
+    cls = create_class(CommandInfo(name="tool", params=params))
+    values = [cappa.parse(cls, argv=argv).color for argv in ([], ["--color"], ["--no-color"])]
+    assert values == [True, True, False]
+    info = get_cmd_info(cls)
+    assert info
+    assert [(p.name, p.opts, p.flag_value) for p in info.params] == [
+        ("color", ["--color"], True),
+        ("color", ["--no-color"], False),
+    ]
+
+
+def test_cappa_choices_of_options_that_share_a_name():
+    cappa = pytest.importorskip("cappa")
+    from clinspector.synthesis.synth_cappa import create_class
+
+    params = [
+        Param(name="color", opts=["--color"], choices=["auto", "always"], default="auto"),
+        Param(name="color", opts=["--no-color"], is_flag=True, flag_value="never"),
+    ]
+    cls = create_class(CommandInfo(name="tool", params=params))
+    assert cappa.parse(cls, argv=["--no-color"]).color == "never"
+    with pytest.raises(cappa.Exit):
+        cappa.parse(cls, argv=["--color", "other"])
