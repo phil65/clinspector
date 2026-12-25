@@ -1,7 +1,7 @@
 """Parse raw `--help` output into a `CommandInfo`.
 
 This is a best-effort, heuristic parser for the common help layouts of argparse, click,
-typer, rich-click, docopt, cement, cliff, plac and fire. Use the framework introspection
+typer, rich-click, cyclopts, docopt, cement, cliff, plac and fire. Use the framework introspection
 (`get_cmd_info`) instead whenever the CLI object itself is available.
 """
 
@@ -26,7 +26,20 @@ _PANEL_TYPE_RE = re.compile(r"(<.+>|[A-Z][A-Z_ ]*)( \[.+\])?|\[[^\]:]+\|[^\]:]+\
 _CHOICES_RE = re.compile(r"^[\[{](?P<choices>[^\]}]+[|,][^\]}]+)[\]}]$")
 _TOKEN_RE = re.compile(r"\{[^}]*\}|\[[^\]]*\]|<[^>]*>|[^\s,]+")
 _OPTION_RE = re.compile(r"--?[\w?#]")  # `-x`, `--long` (not a `- item` of a help text)
-_DEFAULT_RE = re.compile(r"\[default:\s*(?P<default>[^\]]*)\]", re.IGNORECASE)
+# `[default: x]`, or `(default: x)` as argparse's ArgumentDefaultsHelpFormatter writes it
+_DEFAULT_RE = re.compile(
+    r"\[default:\s*(?P<default>[^\]]*)\]|\(default:\s*(?P<argparse>(?:[^()]|\([^()]*\))*)\)",
+    re.IGNORECASE,
+)
+# an option in a usage line, with its value or in brackets: `-n NAME`, `[-h]`, `(-a | -b)`
+_USAGE_OPTION_RE = re.compile(
+    r"\[-(?:[^\[\]]|\[[^\]]*\])*\]|\(-[^()]*\)|(?<!\S)-\S+(?: [^\s\[]\S*)?"
+)
+# `NAME`, `<NAME>`, `[NAME]`, `[NAME ...]` (argparse), `NAME...`, `[NAME]...` (click)
+_USAGE_ARGUMENT_RE = re.compile(
+    r"(?<!\S)(?P<optional>\[)?[<{]?(?P<name>[A-Za-z][\w.-]*?)[>}]?"
+    r"(?P<several> ?\.\.\.)?(?(optional)\])(?P<more>\.\.\.)?(?!\S)"
+)
 _TYPE_HINTS = {
     "int": ("int", "number", "count", "num"),
     "float": ("float",),
@@ -174,6 +187,45 @@ def _is_metavar(token: str) -> bool:
     return token.startswith(("<", "[", "{")) or (token.isupper() and token[:1].isalpha())
 
 
+def _default(help_text: str | None) -> str | None:
+    match = _DEFAULT_RE.search(help_text or "")
+    if not match or match["argparse"] == "None":
+        return None
+    return match["default"] if match["argparse"] is None else match["argparse"]
+
+
+def _usage_arguments(usage: str) -> dict[str, Param]:
+    """Return the arguments in a usage line by their names (in lower case)."""
+    if "\n" in usage:  # docopt: several patterns
+        return {}
+    prog, _, words = usage.partition(" ")
+    words = f"{words} ".partition(f" {prog} ")[0]  # clap prints further patterns below
+    # the words before click's `[OPTIONS]` are the command
+    before, options, after = words.partition("[OPTIONS]")
+    words = _USAGE_OPTION_RE.sub(" ", after if options else before)
+    params: dict[str, Param] = {}
+    for match in _USAGE_ARGUMENT_RE.finditer(words):
+        if match[0] in {"[ARGS]", "[ARGS...]"}:  # cyclopts: for all optional arguments
+            continue
+        name = match["name"].lower()
+        required = not match["optional"]
+        several = bool(match["several"] or match["more"])
+        if required and not options and match["several"] == " ...":
+            several = False  # an `argparse.REMAINDER` after it
+        if param := params.get(name):  # argparse: `NAME NAME`, `NAME [NAME ...]`
+            count = param.nargs if isinstance(param.nargs, int) else -1
+            param.nargs = count + 1 if required and not several and count > 0 else -1
+            continue
+        params[name] = Param(
+            name=name,
+            required=required,
+            nargs=-1 if several else 1,
+            param_type_name="argument",
+            metavar=match["name"],
+        )
+    return params
+
+
 def _parse_option(entry: _Entry) -> Param | None:
     opts: list[str] = []
     metavar = None
@@ -202,13 +254,12 @@ def _parse_option(entry: _Entry) -> Param | None:
     long_opts = [o for o in opts if o.startswith("--")]
     name = (long_opts or opts)[0].lstrip("-").replace("-", "_")
     help_text = " ".join([*rest, entry.help]).strip() or None
-    default = match["default"] if help_text and (match := _DEFAULT_RE.search(help_text)) else None
     takes_value = bool(metavar or choices)
     return Param(
         name=name,
         opts=opts,
         help=help_text,
-        default=default,
+        default=_default(help_text),
         metavar=metavar,
         choices=choices,
         is_flag=not takes_value,
@@ -293,6 +344,9 @@ def parse_help_text(text: str) -> CommandInfo:
     epilog = " ".join(t for i, t in free_lines if i > first_section) or None
     params: list[Param] = []
     subcommands: dict[str, CommandInfo] = {}
+    usage_arguments = _usage_arguments(usage)
+    # argparse prints an `argparse.REMAINDER` without its name, cyclopts all optional arguments
+    others = re.search(r"[^}\]] \.\.\.$|\[ARGS(\.\.\.)?\]$", usage)
 
     def add_command(name: str | None, help_text: str) -> None:
         if name and name not in subcommands:
@@ -321,16 +375,25 @@ def parse_help_text(text: str) -> CommandInfo:
                             add_command(name.strip(), "")
                 else:
                     name = entry.term.split()[0].removesuffix("...").strip("<>[]").lower()
-                    params.append(
-                        Param(
-                            name=name,
-                            help=entry.help or None,
-                            required=True,
-                            param_type_name="argument",
-                            metavar=entry.term,
-                        )
+                    param = usage_arguments.pop(name, None) or Param(
+                        name=name,
+                        required=not others,
+                        nargs=-1 if others and "..." in others[0] else 1,
+                        param_type_name="argument",
+                        metavar=entry.term,
                     )
+                    param.help = entry.help or None
+                    param.default = _default(entry.help)
+                    params.append(param)
 
+    if "[OPTIONS]" in usage:  # click lists arguments in the usage only
+        known = {p.name for p in params}
+        is_command = re.compile(r"(sub)?command\d*|args").fullmatch  # `COMMAND [ARGS]...`
+        params[:0] = [
+            p
+            for name, p in usage_arguments.items()
+            if name.replace("-", "_") not in known and not (subcommands and is_command(name))
+        ]
     return CommandInfo(
         name=prog,
         description=description,

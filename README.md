@@ -129,5 +129,5 @@ If no such subcommand exists, the root command is returned. `get_cmd_info` retur
   (`clinspector.help_providers.tldr_pages.TldrProvider`, `tldr` extra) and man pages
   (`clinspector.help_providers.man_pages.ManPageProvider`, `man-pages` extra).
 - **Help text parser**: `clinspector.parse_help_text(text)` turns raw `--help` output
-  (argparse, click/typer, rich-click, docopt, cement, cliff, plac, fire layouts) into a
+  (argparse, click/typer, rich-click, cyclopts, docopt, cement, cliff, plac, fire layouts) into a
   `CommandInfo`. Heuristic: prefer `get_cmd_info` when you have the CLI object.
