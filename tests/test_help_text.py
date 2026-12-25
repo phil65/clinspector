@@ -274,7 +274,8 @@ def test_real_typer_help():
         "proxy": ["--proxy"],
     }
     assert {n for n, p in params.items() if p.is_flag} == {"dev", "color", "help"}
-    assert {n for n, p in params.items() if not p.is_option} == {"names", "url"}
+    arguments = {n: (p.required, p.nargs) for n, p in params.items() if not p.is_option}
+    assert arguments == {"names": (True, -1), "url": (False, 1)}
     assert params["names"].help == "What to install. [required]"
     assert params["o"].help == "Only this."
     assert params["mode"].choices == ["fast", "slow"]
@@ -356,3 +357,113 @@ def test_section_of_arguments():
     assert [(p.name, p.help) for p in info.params] == [("file", "The file")]
     info = parse_help_text("Usage: tool\n\nArguments:\n  -v, --verbose  More output\n")
     assert [p.opts for p in info.params] == [["-v", "--verbose"]]
+
+
+def test_arguments_of_argparse():
+    parser = argparse.ArgumentParser(
+        prog="tool", formatter_class=argparse.ArgumentDefaultsHelpFormatter
+    )
+    parser.add_argument("source", help="one file")
+    parser.add_argument("point", nargs=2, help="two numbers")
+    parser.add_argument("target", nargs="?", default="a (b)", help="where to")
+    parser.add_argument("extra", nargs="*", help="more files")
+    parser.add_argument("--jobs", type=int, default=4, help="parallel jobs")
+    parser.add_argument("--name", required=True, help="a name")
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument("--file", metavar="target", help="not the argument")
+    group.add_argument("--url", help="a URL")
+    params = {p.name: p for p in parse_help_text(parser.format_help()).params}
+    arguments = {n: (p.required, p.nargs, p.default) for n, p in params.items() if not p.is_option}
+    assert arguments == {
+        "source": (True, 1, None),
+        "point": (True, 2, None),
+        "target": (False, 1, "a (b)"),
+        "extra": (False, -1, None),
+    }
+    assert params["jobs"].default == "4"
+    assert params["name"].default is None  # `(default: None)`
+
+    parser = argparse.ArgumentParser(prog="tool")
+    parser.add_argument("host", nargs="+")
+    info = parse_help_text(parser.format_help())
+    assert [(p.required, p.nargs) for p in info.params if not p.is_option] == [(True, -1)]
+
+
+def test_argparse_remainder():
+    parser = argparse.ArgumentParser(prog="tool")
+    parser.add_argument("host")
+    parser.add_argument("command", nargs=argparse.REMAINDER)
+    info = parse_help_text(parser.format_help())
+    arguments = {p.name: (p.required, p.nargs) for p in info.params if not p.is_option}
+    assert arguments == {"host": (True, 1), "command": (False, -1)}
+
+
+@pytest.mark.parametrize("framework", ["click", "typer"])
+def test_arguments_of_the_usage_line(framework: str):
+    """Click lists them there only."""
+    module = pytest.importorskip(framework)
+    testing = pytest.importorskip(f"{framework}.testing")
+
+    def cp(**kwargs: object) -> None: ...
+
+    if framework == "click":
+        app = module.Group("tool")
+        for name, kwargs in (("args", {"nargs": -1}), ("target", {"default": "."}), ("source", {})):
+            cp = module.argument(name, **kwargs)(cp)
+    else:
+        app = module.Typer(name="tool")
+        app.callback()(lambda: None)
+
+        def cp(
+            source: str,
+            target: Annotated[str, module.Argument()] = ".",
+            args: Annotated[list[str], module.Argument()] = [],  # noqa: B006
+        ) -> None: ...
+
+    app.command("cp")(cp)
+
+    def parse(*args: str) -> CommandInfo:
+        result = testing.CliRunner().invoke(app, [*args, "--help"], prog_name="tool")
+        return parse_help_text(result.output)
+
+    params = parse("cp").params
+    assert {p.name: (p.required, p.nargs) for p in params if not p.is_option} == {
+        "source": (True, 1),
+        "target": (False, 1),
+        "args": (False, -1),
+    }
+    info = parse()
+    assert list(info.subcommands) == ["cp"]
+    assert all(p.is_option for p in info.params)  # not `COMMAND [ARGS]...`
+
+
+def test_cyclopts_arguments_are_listed_once():
+    cyclopts = pytest.importorskip("cyclopts")
+    app = cyclopts.App(name="tool")
+
+    @app.default
+    def main(first: int, /, target_dir: str, *files: str, name: str = "") -> None: ...
+
+    output = io.StringIO()
+    app.help_print([], console=Console(file=output, width=80))
+    info = parse_help_text(output.getvalue())
+    assert [(p.name, p.is_option, p.required) for p in info.params if p.name != "help"] == [
+        ("first", False, True),
+        ("files", False, False),
+        ("target_dir", True, False),
+        ("name", True, False),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("usage", "arguments"),
+    [
+        ("black [OPTIONS] SRC ...", {"src": (True, -1)}),
+        ("tool build [OPTIONS] <FILE> [OUT]...", {"file": (True, 1), "out": (False, -1)}),
+        ("cargo [OPTIONS] FILE\n       cargo [OPTIONS] -Z X [ARGS]...", {"file": (True, 1)}),
+        ("tool [OPTIONS] {a|b}", {}),
+    ],
+)
+def test_usage_lines(usage: str, arguments: dict[str, tuple[bool, int]]):
+    params = parse_help_text(f"Usage: {usage}\n\nOptions:\n  --x  An option\n").params
+    assert {p.name: (p.required, p.nargs) for p in params if not p.is_option} == arguments
