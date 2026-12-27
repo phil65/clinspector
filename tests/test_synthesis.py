@@ -80,6 +80,31 @@ def test_typer():
     assert calls == [("tool", {"verbose": 2}), ("build", BUILD_VALUES)]
 
 
+@pytest.mark.parametrize(
+    ("param", "args", "expected"),
+    [
+        (Param(name="inc", opts=["--inc"], multiple=True), ["--inc=a", "--inc=b"], ["a", "b"]),
+        (Param(name="inc", opts=["--inc"], nargs=2), ["--inc", "a", "b"], ("a", "b")),
+    ],
+    ids=["multiple", "nargs"],
+)
+def test_typer_choices_with_several_values(param: Param, args: list[str], expected: Any):
+    pytest.importorskip("typer")
+    from typer.testing import CliRunner
+
+    from clinspector.synthesis.synth_typer import create_app
+
+    param.choices = ["a", "b"]
+    calls, handler = _recorder()
+    app = create_app(CommandInfo(name="tool", params=[param]), handler=handler)
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == 0, result.output
+    assert calls == [("tool", {"inc": expected})]
+    result = CliRunner().invoke(app, [*args[:-1], args[-1].replace("b", "c")])
+    assert result.exit_code == 2  # noqa: PLR2004
+    assert "is not one of" in result.output
+
+
 def test_argparse():
     from clinspector.synthesis.synth_argparse import create_parser
 

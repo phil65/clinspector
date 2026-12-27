@@ -56,7 +56,7 @@ cyclopts = ["cyclopts>=5.7.3"]
 man-pages = ["anyenv[httpx2]>=3.1.1"]
 markdown = ["minijinja>=3.1.0"]
 tldr = ["tldr>=3.4.4"]
-typer = ["typer>=0.29.3"]
+typer = ["typer>=0.30"]
 
 [dependency-groups]
 dev = [
